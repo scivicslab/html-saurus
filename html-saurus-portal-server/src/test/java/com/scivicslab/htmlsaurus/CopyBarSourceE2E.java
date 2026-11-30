@@ -23,6 +23,8 @@ import java.util.List;
  *       not have, HTML carries tags, text carries neither, and Lisp begins with the rule file's
  *       package line.</li>
  * </ol>
+ * Each entry's tooltip ({@code title}) must show what choosing it hands over: the copied text for
+ * the copy entries, the address of the opened tab for the full-text entries.
  *
  * <p>Requires an already-running portal whose pages were built by the same version, since the
  * handlers live in the generated page:
@@ -30,7 +32,7 @@ import java.util.List;
  *   PORTAL_URL=http://localhost:28001 \
  *   mvn test-compile exec:java -Dexec.mainClass=com.scivicslab.htmlsaurus.CopyBarSourceE2E \
  *     -Dexec.classpathScope=test \
- *     -Dexec.args="/doc_Base010/ProjectStandard2/AgentBrief_260905_oo01.html"
+ *     -Dexec.args="/doc_Base010/ProjectStandard2/AgentBrief_260905_oo01/"
  * </pre>
  * Exits non-zero if any check fails.
  */
@@ -39,7 +41,7 @@ public class CopyBarSourceE2E {
     private static final String BASE_URL =
             System.getenv().getOrDefault("PORTAL_URL", "http://localhost:28001");
     private static final String DEFAULT_PAGE =
-            "/doc_Base010/ProjectStandard2/AgentBrief_260905_oo01.html";
+            "/doc_Base010/ProjectStandard2/AgentBrief_260905_oo01/";
 
     private static int passed = 0;
     private static int failed = 0;
@@ -57,6 +59,7 @@ public class CopyBarSourceE2E {
             page.navigate(pageUrl);
 
             copyPath_chosen_putsTheSourcePathOnTheClipboard(page);
+            copyIdEntry_whenOffered_showsTheIdInItsTooltip(page);
 
             entry_chosen_opensTheTextWithoutTagsOrFrontmatter(page);
             entry_chosen_opensTheMarkdownSourceWithItsFrontmatter(page, "md-om");
@@ -86,6 +89,23 @@ public class CopyBarSourceE2E {
             check(dataPath.equals(clip),
                     "Clipboard must hold " + dataPath + ", got: " + clip
                     + " (empty means no handler in the copy bar is registered)");
+            String title = page.getAttribute("#view-format option[value=copy-path]", "title");
+            check(clip.equals(title),
+                    "The Copy path tooltip must show the copied path " + clip + ", got: " + title);
+        });
+    }
+
+    /** Only pages whose frontmatter has an id offer the entry; elsewhere the check is skipped. */
+    private static void copyIdEntry_whenOffered_showsTheIdInItsTooltip(Page page) {
+        if (page.querySelector("#view-format option[value=copy-id]") == null) {
+            System.out.println("SKIP: Copy doc ID entry (this page has no frontmatter id)");
+            return;
+        }
+        run("Copy doc ID shows the id it copies in its tooltip", () -> {
+            String id = page.getAttribute("#view-format", "data-doc-id");
+            String title = page.getAttribute("#view-format option[value=copy-id]", "title");
+            check(id != null && !id.isEmpty() && id.equals(title),
+                    "The Copy doc ID tooltip must show " + id + ", got: " + title);
         });
     }
 
@@ -127,14 +147,19 @@ public class CopyBarSourceE2E {
         });
     }
 
-    /** Chooses the entry, and returns the text of the tab it opens after checking the format it asked for. */
+    /**
+     * Chooses the entry, and returns the text of the tab it opens after checking the format it asked
+     * for and that the entry's tooltip showed the address of that very tab.
+     */
     private static String openAndRead(Page page, String format) {
+        String title = page.getAttribute("#view-format option[value=" + format + "]", "title");
         Page popup = page.waitForPopup(() -> page.selectOption("#view-format", format));
         try {
             popup.waitForLoadState();
             String url = popup.url();
             check(url.contains("/api/source?"), format + " must open /api/source, got: " + url);
             check(url.contains("format=" + format), "the list must ask for format=" + format + ", got: " + url);
+            check(url.equals(title), "the " + format + " tooltip must show the address it opens, " + url + ", got: " + title);
             String body = (String) popup.evaluate("() => document.body ? document.body.innerText : ''");
             return body == null ? "" : body;
         } finally {

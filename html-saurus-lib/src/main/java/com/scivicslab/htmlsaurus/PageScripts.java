@@ -260,15 +260,27 @@ class PageScripts {
                   sel.classList.add('copied'); first.text = '\u2713 Copied';
                   setTimeout(function() { sel.classList.remove('copied'); first.text = orig; }, 1500);
                 }
+                function sourceUrl(format) {
+                  return BASE + '/api/source?path=' + encodeURIComponent(sel.dataset.path) + '&format=' + format;
+                }
+                // Each entry's tooltip shows what choosing it hands over: the copy entries the text
+                // they put on the clipboard, the full-text entries the address of the tab they open,
+                // built by the same function that opens it.
+                for (var i = 0; i < sel.options.length; i++) {
+                  var opt = sel.options[i];
+                  if (!opt.value) continue;
+                  if (opt.value === 'copy-path') opt.title = sel.dataset.path;
+                  else if (opt.value === 'copy-id') opt.title = sel.dataset.docId;
+                  else if (sel.dataset.path) opt.title = new URL(sourceUrl(opt.value), location.href).href;
+                }
                 sel.addEventListener('change', function() {
                   var choice = sel.value;
                   sel.value = '';
                   if (!choice) return;
                   if (choice === 'copy-path') { navigator.clipboard.writeText(sel.dataset.path).then(flashSelect); return; }
                   if (choice === 'copy-id') { navigator.clipboard.writeText(sel.dataset.docId).then(flashSelect); return; }
-                  var src = sel.dataset.path;
-                  if (!src) return;
-                  window.open(BASE + '/api/source?path=' + encodeURIComponent(src) + '&format=' + choice, '_blank');
+                  if (!sel.dataset.path) return;
+                  window.open(sourceUrl(choice), '_blank');
                 });
               }
             })();
