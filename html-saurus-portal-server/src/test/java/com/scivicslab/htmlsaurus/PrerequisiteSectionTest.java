@@ -89,11 +89,11 @@ class PrerequisiteSectionTest {
         assertEquals(1, PrerequisiteSection.extractRefs(md).size());
     }
 
-    /** A heading that is none of the three opens nothing, so an unrelated section is not read. */
+    /** A heading with no reference keyword and no data-doc-id block opens nothing. */
     @Test
     void anotherHeading_opensNoSection() {
         String md = """
-            ## Bibliography
+            ## 次の章の説明
 
             <ul>
             <li><span data-relation="prerequisite" data-doc-id="DocA_260101_oo01">reason A</span></li>
@@ -367,5 +367,46 @@ class PrerequisiteSectionTest {
                 hit, new PrerequisiteSection.Ref("DocA_260101_oo01", "best-practice", ""));
 
         assertEquals("best-practice", result.get("relation"));
+    }
+
+    @Test
+    void looseHeadingVocabulary_essayAndSources_isRead() {
+        String md = """
+            ## 論文・資料など
+
+            <ul>
+            <li><span data-relation="evidence" data-doc-id="PaperA_260101_oo01">reason</span></li>
+            </ul>
+            """;
+        List<PrerequisiteSection.Ref> refs = PrerequisiteSection.extractRefs(md);
+        assertEquals(1, refs.size());
+        assertEquals("PaperA_260101_oo01", refs.get(0).docId());
+    }
+
+    @Test
+    void looseHeadingVocabulary_variantSpelling_isRead() {
+        String md = """
+            ## 関連文章
+
+            <ul>
+            <li><span data-relation="related" data-doc-id="DocB_260101_oo01">x</span></li>
+            </ul>
+            """;
+        List<PrerequisiteSection.Ref> refs = PrerequisiteSection.extractRefs(md);
+        assertEquals(1, refs.size());
+        assertEquals("DocB_260101_oo01", refs.get(0).docId());
+    }
+
+    @Test
+    void antiPatternHeading_withoutDocId_isNotCaptured() {
+        String md = """
+            ## 関連する他のアンチパターン
+
+            <ul>
+            <li>plain prose list, no machine-readable reference</li>
+            </ul>
+            """;
+        assertEquals(List.of(), PrerequisiteSection.extractRefs(md).stream()
+                .map(PrerequisiteSection.Ref::docId).toList());
     }
 }

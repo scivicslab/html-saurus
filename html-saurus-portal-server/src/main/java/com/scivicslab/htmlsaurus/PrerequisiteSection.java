@@ -52,12 +52,18 @@ import java.util.Set;
 final class PrerequisiteSection {
 
     /**
-     * The headings that open the section, compared without case. Japanese and English documents
-     * head the same section with their own word, and a document written in English would otherwise
-     * have to carry a Japanese heading to be read at all. {@code 参考資料} is the name {@code 参考文献}
-     * replaced; it is accepted so that the documents written under the older name keep working.
+     * The keywords that open the section, matched as substrings of the heading text, compared
+     * without case. Authors name the section as their document calls it — {@code ## 関連文書},
+     * {@code ## 論文・資料など}, {@code ## 出典} — and a closed list of full titles would need
+     * a code change for each new synonym. A wrong match is harmless one section over, because a
+     * heading only counts when the block after it really is a reference list
+     * ({@code data-doc-id=} present); the {@code ## 関連する他のアンチパターン} family of
+     * headings passes only when its next block is one.
      */
-    private static final Set<String> HEADING_TEXTS = Set.of("参考文献", "参考資料", "references", "関連文書");
+    private static final Set<String> HEADING_KEYWORDS = Set.of(
+            "参考文献", "参考資料", "文献", "参考", "関連文", "出典", "論文",
+            "reference", "citation", "bibliography");
+
 
     private PrerequisiteSection() {}
 
@@ -158,11 +164,19 @@ final class PrerequisiteSection {
     private static HtmlBlock findPrerequisitesBlock(Node document) {
         Node node = document.getFirstChild();
         while (node != null) {
-            if (node instanceof Heading heading && heading.getLevel() == 2
-                    && HEADING_TEXTS.contains(headingText(heading).strip()
-                            .toLowerCase(java.util.Locale.ROOT))) {
-                Node next = heading.getNext();
-                return next instanceof HtmlBlock htmlBlock ? htmlBlock : null;
+            if (node instanceof Heading heading && heading.getLevel() == 2) {
+                String text = headingText(heading).strip().toLowerCase(java.util.Locale.ROOT);
+                boolean keyword = HEADING_KEYWORDS.stream()
+                        .anyMatch(k -> text.contains(k.toLowerCase(java.util.Locale.ROOT)));
+                if (keyword) {
+                    Node next = heading.getNext();
+                    // Second condition: the block must actually be a reference list. This is what
+                    // keeps "## 関連する他のアンチパターン" (関連文 contains 関連文) and every other
+                    // heading that merely happens to contain a keyword from capturing prose HTML.
+                    if (next instanceof HtmlBlock htmlBlock && htmlBlock.getLiteral().contains("data-doc-id=")) {
+                        return htmlBlock;
+                    }
+                }
             }
             node = node.getNext();
         }
