@@ -30,6 +30,21 @@ public final class PortalServerMain {
 
     private final CommandRepository cmds = new CommandRepository();
 
+    /**
+     * Builds a project's pages at start-up when it has none. A failed build is logged and the portal
+     * still starts: the other projects are served, and this one answers 404 until a rebuild succeeds,
+     * which is better than a portal that does not come up for want of one project's broken link.
+     *
+     * @return {@code false} when the site was missing and the build failed
+     */
+    static boolean buildMissingSite(Path project, Path staticDir, int threads) {
+        if (Files.isDirectory(staticDir)) return true;
+        if (BuildStages.build(project.resolve("docs"), staticDir, false, threads)) return true;
+        System.err.println("  START-UP BUILD FAILED: " + project.getFileName()
+                + " has no pages and will answer 404 until a rebuild succeeds");
+        return false;
+    }
+
     public static void main(String[] args) {
         PortalServerMain app = new PortalServerMain();
         app.setupCommands();
@@ -129,9 +144,7 @@ public final class PortalServerMain {
             System.out.println("  [" + p.getFileName() + "]");
             Path staticDir = p.resolve("static-html");
             Path indexDir = p.resolve("search-index");
-            if (!Files.isDirectory(staticDir)) {
-                BuildStages.build(p.resolve("docs"), staticDir, false, threads);
-            }
+            buildMissingSite(p, staticDir, threads);
             // Not "is it there" but "can this build read it": a Lucene major-version upgrade and
             // an interrupted write both leave a directory that every query then throws on.
             if (!SearchIndexer.isUsableIndex(indexDir)) {

@@ -823,7 +823,8 @@ public class PortalServer implements PortalReads {
                     + ",\"removed\":" + result[2] + ",\"ms\":" + elapsed + "}");
         } catch (Exception e) {
             System.err.println("Scan works dir error: " + e.getMessage());
-            respond(ex, 500, "application/json", "{\"error\":\"Scan failed\"}");
+            respond(ex, 500, "application/json",
+                "{\"status\":\"failed\",\"error\":\"Scan failed\",\"message\":" + jsonStr(String.valueOf(e.getMessage())) + "}");
         }
     }
 
@@ -855,10 +856,17 @@ public class PortalServer implements PortalReads {
         System.out.println("Scan works dir requested: rescanning " + worksDir);
         List<Path> found = Projects.findProjects(worksDir);
         int added = 0;
+        List<String> failed = new ArrayList<>();
         for (Path p : found) {
             String name = p.getFileName().toString();
             if (project(name) == null) {
-                BuildStages.build(p.resolve("docs"), p.resolve("static-html"), false, threads);
+                if (!BuildStages.build(p.resolve("docs"), p.resolve("static-html"), false, threads)) {
+                    // Registering a project that has no pages would list a row whose every link is a 404;
+                    // the next scan finds it unknown again and tries again.
+                    System.err.println("  Not added (HTML build failed): " + name);
+                    failed.add(name);
+                    continue;
+                }
                 BuildStages.reindex(p.resolve("docs"), p.resolve("search-index"));
                 String[] i18n = Projects.readI18nConfig(p);
                 String defaultLocale = (i18n.length > 0 && !i18n[0].isBlank()) ? i18n[0] : "ja";
@@ -880,6 +888,9 @@ public class PortalServer implements PortalReads {
             // The MCP handler's starting searcher may be one this scan just closed.
             this.defaultSearcher = searchers.values().stream().findFirst().orElse(null);
             invalidatePrerequisiteOfIndex();
+        }
+        if (!failed.isEmpty()) {
+            throw new IOException("HTML build failed for new project(s), not added: " + String.join(", ", failed));
         }
         return new int[]{projects().size(), added, removed};
     }
@@ -1645,10 +1656,14 @@ public class PortalServer implements PortalReads {
         List<Project> targets = projects();
         int total = targets.size();
 
+        // One project failing does not stop the others from being rebuilt; the run as a whole fails.
+        List<String> failed = new ArrayList<>();
         for (int i = 0; i < total; i++) {
             Project p = targets.get(i);
             reportProgress(job, "(" + (i + 1) + "/" + total + ") " + p.name() + " html");
-            BuildStages.build(p.projectDir().resolve("docs"), p.staticDir(), false, threads);
+            if (!BuildStages.build(p.projectDir().resolve("docs"), p.staticDir(), false, threads)) {
+                failed.add(p.name());
+            }
         }
         for (int i = 0; i < total; i++) {
             Project p = targets.get(i);
@@ -1660,6 +1675,10 @@ public class PortalServer implements PortalReads {
         reloadSemanticIndex();
 
         invalidatePrerequisiteOfIndex();
+        if (!failed.isEmpty()) {
+            throw new IOException("HTML build failed for " + failed.size() + " project(s); the previous pages are still served: "
+                    + String.join(", ", failed));
+        }
         System.out.println("Update all projects complete: " + total + " project(s), "
                 + scan[1] + " added, " + scan[2] + " removed");
         return new int[]{total, scan[1], scan[2]};
