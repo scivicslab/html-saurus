@@ -6,6 +6,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.scivicslab.pojoactor.core.ActorRef;
+import com.scivicslab.pojoactor.core.ActorSystem;
+
 /**
  * The three stages that turn a project's Markdown into something a reader can use: the static
  * HTML, the Lucene full-text index, and the embedding vectors.
@@ -82,10 +85,132 @@ public final class BuildStages {
      * @param production whether to build in production mode
      * @param threads    page-conversion parallelism (see {@link SiteBuilder#threads}); {@code <= 0}
      *                   keeps {@link SiteBuilder}'s own default
+     * <p>The site is written beside {@code outDir} (as {@code <outDir>.building}) and put in place
+     * when it is complete, so the pages already there are served for as long as the build takes and
+     * a failed build leaves them alone. Builds of one {@code outDir} run one after the other.
+     *
      * @return {@code false} when the build failed: the pages could not be written, or the
      *         link policy is {@link LinkPolicy#FAIL} and a page holds a broken link
      */
     public static boolean build(Path docsDir, Path outDir, boolean production, int threads) {
+        return buildSerially(outDir, into -> buildInto(docsDir, into, production, threads));
+    }
+
+    /** Writes a whole site into the directory it is given; {@code false} when the site could not be written. */
+    @FunctionalInterface
+    interface SiteWriter {
+        boolean writeInto(Path dir) throws IOException;
+    }
+
+    /** The turn-taking and the swap, with the writing of the site left to {@code writer}. */
+    static boolean buildSerially(Path outDir, SiteWriter writer) {
+        Path target = outDir.toAbsolutePath().normalize();
+        // One build of a site at a time: a second request waits for its turn instead of walking
+        // over the files the first is writing (the turn is an actor's queue, not a lock).
+        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(BuildGates.gate(), "html:" + target);
+        long ticket;
+        try {
+            ticket = turn.enter();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.err.println("Build failed: interrupted while waiting for another build of " + target);
+            return false;
+        }
+        try {
+            return buildAndSwap(target, writer);
+        } finally {
+            turn.leave(ticket);
+        }
+    }
+
+    /** Name of the directory a site is written into while it is built, beside the site's own. */
+    static Path stagingDir(Path outDir) {
+        return outDir.resolveSibling(outDir.getFileName() + ".building");
+    }
+
+    /** Name the old site is moved to for the instant it is replaced. */
+    private static Path retiredDir(Path outDir) {
+        return outDir.resolveSibling(outDir.getFileName() + ".old");
+    }
+
+    /**
+     * Writes the whole site, every locale, into {@link #stagingDir}, checks its links there, and only
+     * when that succeeded puts it in place of {@code outDir}. Until then {@code outDir} is untouched,
+     * so a reader keeps getting the old pages for as long as the build takes, and a build that fails
+     * leaves the old site standing. Only the two renames at the end are visible to a reader.
+     */
+    private static boolean buildAndSwap(Path outDir, SiteWriter writer) {
+        Path staging = stagingDir(outDir);
+        Path retired = retiredDir(outDir);
+        try {
+            deleteTree(staging);   // what a build that was killed left behind
+            deleteTree(retired);   // what a swap that was killed left behind
+        } catch (IOException e) {
+            System.err.println("Build failed: cannot clear " + staging + ": " + e.getMessage());
+            return false;
+        }
+        boolean built = false;
+        try {
+            built = writer.writeInto(staging);
+            if (!built) return false;
+            swap(staging, outDir, retired);
+            return true;
+        } catch (IOException e) {
+            System.err.println("Build failed: " + e.getMessage());
+            return false;
+        } finally {
+            try {
+                deleteTree(staging);   // gone after a swap; a failed build's pages are not kept
+            } catch (IOException e) {
+                System.err.println("WARNING: cannot remove " + staging + ": " + e.getMessage());
+            }
+        }
+    }
+
+    /** Puts {@code staging} in place of {@code outDir}, then removes the old site. */
+    private static void swap(Path staging, Path outDir, Path retired) throws IOException {
+        boolean hadOld = Files.exists(outDir);
+        if (hadOld) Files.move(outDir, retired);
+        try {
+            Files.move(staging, outDir);
+        } catch (IOException e) {
+            if (hadOld) Files.move(retired, outDir);   // put the old site back
+            throw e;
+        }
+        if (hadOld) {
+            try {
+                deleteTree(retired);
+            } catch (IOException e) {
+                System.err.println("WARNING: new site is in place, but " + retired + " could not be removed: " + e.getMessage());
+            }
+        }
+    }
+
+    /** Deletes a directory tree if it exists. */
+    static void deleteTree(Path dir) throws IOException {
+        if (!Files.exists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        Files.walkFileTree(dir, new java.nio.file.SimpleFileVisitor<>() {
+            @Override
+            public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attrs) throws IOException {
+                Files.delete(file);
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+            @Override
+            public java.nio.file.FileVisitResult postVisitDirectory(Path d, IOException exc) throws IOException {
+                Files.delete(d);
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    /** The actor that gives out the turns; made when the first build asks for it. */
+    private static final class BuildGates {
+        private static final ActorSystem SYSTEM = new ActorSystem("html-build-gate", 1);
+        private static final ActorRef<ProjectBuildGate> GATE = ProjectBuildGate.host(SYSTEM);
+        static ActorRef<ProjectBuildGate> gate() { return GATE; }
+    }
+
+    private static boolean buildInto(Path docsDir, Path outDir, boolean production, int threads) {
         try {
             // Figures first: the .png a page embeds is regenerated from its .jsh when out of date,
             // so a document and its diagrams are never out of step (DiagramBuilder).
