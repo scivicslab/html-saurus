@@ -57,7 +57,7 @@ final class PrerequisiteSection {
      * have to carry a Japanese heading to be read at all. {@code 参考資料} is the name {@code 参考文献}
      * replaced; it is accepted so that the documents written under the older name keep working.
      */
-    private static final Set<String> HEADING_TEXTS = Set.of("参考文献", "参考資料", "references");
+    private static final Set<String> HEADING_TEXTS = Set.of("参考文献", "参考資料", "references", "関連文書");
 
     private PrerequisiteSection() {}
 

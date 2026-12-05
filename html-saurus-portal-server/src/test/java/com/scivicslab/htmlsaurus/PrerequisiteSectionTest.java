@@ -135,22 +135,17 @@ class PrerequisiteSectionTest {
     }
 
     @Test
-    void relatedDocsSectionBeforeHeading_isNotCaptured() {
+    void relatedDocsSection_isReadTheSameWay() {
         String md = """
-            ### 関連文書
+            ## 関連文書
 
             <ul>
-            <li><span data-relation="prerequisite" data-doc-id="UnrelatedDoc_260101_oo01">this is a plain related-doc link, not a prerequisite</span></li>
-            </ul>
-
-            ## 参考文献
-
-            <ul>
-            <li><span data-relation="prerequisite" data-doc-id="RealPrereq_260101_oo01"></span></li>
+            <li><span data-relation="prerequisite" data-doc-id="DocA_260101_oo01">reason A</span></li>
             </ul>
             """;
-        assertEquals(List.of("RealPrereq_260101_oo01"),
-                PrerequisiteSection.extractRefs(md).stream().map(PrerequisiteSection.Ref::docId).toList());
+        List<PrerequisiteSection.Ref> refs = PrerequisiteSection.extractRefs(md);
+        assertEquals(1, refs.size());
+        assertEquals("DocA_260101_oo01", refs.get(0).docId());
     }
 
     @Test
