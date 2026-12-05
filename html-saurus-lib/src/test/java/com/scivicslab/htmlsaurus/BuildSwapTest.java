@@ -203,4 +203,76 @@ class BuildSwapTest {
             return out;
         }
     }
+
+    @Test
+    @DisplayName("the directory being built ignores itself in git, and the finished site carries no such file")
+    void stagingIgnoresItselfUntilSwapped() throws Exception {
+        Path out = tmp.resolve("static-html");
+        write(out, "old.html", "old");
+        boolean[] seen = new boolean[2];
+        assertTrue(BuildStages.buildSerially(out, dir -> {
+            Path ignore = dir.resolve(".gitignore");
+            seen[0] = Files.exists(ignore) && Files.readString(ignore).strip().equals("*");
+            write(dir, "new.html", "new");
+            // a writer that empties its directory first, as SiteBuilder does, must not lose the file
+            seen[1] = Files.exists(ignore);
+            return true;
+        }));
+        assertTrue(seen[0], "the staging directory must hold a .gitignore of '*' while it is built");
+        assertTrue(seen[1]);
+        assertFalse(Files.exists(out.resolve(".gitignore")), "the served site must not carry the staging .gitignore");
+        assertEquals("new", Files.readString(out.resolve("new.html")));
+    }
+
+    @Test
+    @DisplayName("SiteBuilder empties its output directory first, but leaves the .gitignore the staging directory wears")
+    void siteBuilderKeepsTheIgnoreFile() throws Exception {
+        Path out = tmp.resolve("static-html.building");
+        write(out, ".gitignore", "*\n");
+        write(out, "stale.html", "stale");
+        Files.createDirectories(out.resolve("stale-dir"));
+        String[] i18n = Projects.readI18nConfig(FIXTURE);
+        String locale = i18n.length > 0 ? i18n[0] : null;
+        new SiteBuilder(FIXTURE.resolve("docs"), out, false, locale, locale,
+                locale == null ? List.<String>of() : List.of(locale)).build();
+        assertEquals("*\n", Files.readString(out.resolve(".gitignore")));
+        assertFalse(Files.exists(out.resolve("stale.html")), "the old files are still removed");
+        assertFalse(Files.exists(out.resolve("stale-dir")));
+        try (Stream<Path> pages = Files.walk(out)) {
+            assertTrue(pages.anyMatch(f -> f.getFileName().toString().equals("index.html")), "the site was written");
+        }
+    }
+
+    @Test
+    @DisplayName("git offers nothing from the staging directory while a site is being built")
+    void gitSeesNothingOfTheStagingDirectory() throws Exception {
+        Path repo = tmp.resolve("repo");
+        Files.createDirectories(repo);
+        Process init = new ProcessBuilder("git", "init", "-q", repo.toString()).redirectErrorStream(true).start();
+        org.junit.jupiter.api.Assumptions.assumeTrue(init.waitFor() == 0, "git is not available");
+        Path out = repo.resolve("static-html");
+        write(repo, ".gitignore", "static-html/\n");
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            CompletableFuture<Boolean> build = CompletableFuture.supplyAsync(() -> BuildStages.buildSerially(out, dir -> {
+                write(dir, "page.html", "p");
+                writing.countDown();
+                assertTrue(await(release));
+                return true;
+            }), pool);
+            assertTrue(await(writing));
+            Process st = new ProcessBuilder("git", "-C", repo.toString(), "status", "--porcelain", "-uall")
+                    .redirectErrorStream(true).start();
+            String listed = new String(st.getInputStream().readAllBytes());
+            st.waitFor();
+            assertFalse(listed.contains("static-html.building"), "git lists the staging directory:\n" + listed);
+            release.countDown();
+            assertTrue(build.get(30, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            pool.shutdown();
+        }
+    }
 }

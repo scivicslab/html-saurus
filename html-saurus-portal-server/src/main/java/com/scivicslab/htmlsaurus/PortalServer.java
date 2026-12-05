@@ -1486,7 +1486,9 @@ public class PortalServer implements PortalReads {
             respond(ex, 400, "application/json", "{\"error\":\"Unknown stage\"}");
         } catch (Exception e) {
             System.err.println("Build stage '" + stage + "' error for " + name + ": " + e.getMessage());
-            respond(ex, 500, "application/json", "{\"error\":\"Build stage failed\"}");
+            respond(ex, 500, "application/json",
+                "{\"status\":\"failed\",\"project\":" + jsonStr(name) + ",\"stage\":" + jsonStr(stage)
+                + ",\"error\":\"Build stage failed\"}");
         }
     }
 
@@ -1697,14 +1699,14 @@ public class PortalServer implements PortalReads {
      */
     private void runBuildStage(Project proj, String stage) throws Exception {
         switch (stage) {
-            case "html" -> BuildStages.build(proj.projectDir().resolve("docs"), proj.staticDir(), false, threads);
+            case "html" -> buildHtmlOrThrow(proj);
             case "index" -> BuildStages.reindexAll(proj.projectDir(), false);
             case "embedding" -> {
                 BuildStages.ensureSemanticVectors(java.util.List.of(proj.projectDir()));
                 reloadSemanticIndex();
             }
             case "all" -> {
-                BuildStages.build(proj.projectDir().resolve("docs"), proj.staticDir(), false, threads);
+                buildHtmlOrThrow(proj);
                 BuildStages.reindexAll(proj.projectDir(), false);
                 BuildStages.ensureSemanticVectors(java.util.List.of(proj.projectDir()));
                 reloadSemanticIndex();
@@ -1712,6 +1714,13 @@ public class PortalServer implements PortalReads {
             default -> throw new IllegalArgumentException("Unknown stage: " + stage);
         }
         invalidatePrerequisiteOfIndex();
+    }
+
+    /** Builds a project's HTML; a build that reports failure is an error to every caller, not a silent success. */
+    private void buildHtmlOrThrow(Project proj) throws IOException {
+        if (!BuildStages.build(proj.projectDir().resolve("docs"), proj.staticDir(), false, threads)) {
+            throw new IOException("HTML build of " + proj.name() + " failed; the previous pages are still served");
+        }
     }
 
     /**

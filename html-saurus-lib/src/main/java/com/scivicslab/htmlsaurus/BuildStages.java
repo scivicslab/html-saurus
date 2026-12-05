@@ -123,6 +123,15 @@ public final class BuildStages {
         }
     }
 
+    /** The file that keeps a half-built or retired site out of {@code git add}; it holds {@code *}. */
+    static final String IGNORE_FILE = ".gitignore";
+
+    /** Makes {@code dir} ignore everything in it, itself included, whatever the repository around it says. */
+    private static void ignoreInGit(Path dir) throws IOException {
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve(IGNORE_FILE), "*\n");
+    }
+
     /** Name of the directory a site is written into while it is built, beside the site's own. */
     static Path stagingDir(Path outDir) {
         return outDir.resolveSibling(outDir.getFileName() + ".building");
@@ -151,8 +160,12 @@ public final class BuildStages {
         }
         boolean built = false;
         try {
+            // The repository around the site ignores static-html/ by that name only; this directory
+            // has another, so it says so itself until it is put in place.
+            ignoreInGit(staging);
             built = writer.writeInto(staging);
             if (!built) return false;
+            Files.deleteIfExists(staging.resolve(IGNORE_FILE));
             swap(staging, outDir, retired);
             return true;
         } catch (IOException e) {
@@ -170,7 +183,10 @@ public final class BuildStages {
     /** Puts {@code staging} in place of {@code outDir}, then removes the old site. */
     private static void swap(Path staging, Path outDir, Path retired) throws IOException {
         boolean hadOld = Files.exists(outDir);
-        if (hadOld) Files.move(outDir, retired);
+        if (hadOld) {
+            Files.move(outDir, retired);
+            ignoreInGit(retired);   // it is deleted next, which takes a while for a large site
+        }
         try {
             Files.move(staging, outDir);
         } catch (IOException e) {

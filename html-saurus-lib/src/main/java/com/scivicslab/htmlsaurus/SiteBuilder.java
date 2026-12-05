@@ -171,18 +171,22 @@ public class SiteBuilder {
     private record BlogContent(List<BlogBuilder.BlogPost> posts,
                                Map<String, List<BlogBuilder.BlogPost>> byTag) {}
 
-    /** Empties the output directory, as {@code yarn build} does, and recreates it. */
+    /**
+     * Empties the output directory, as {@code yarn build} does, and recreates it. A {@code .gitignore}
+     * at the root of the output directory is kept: it is not a page, and {@link BuildStages} puts one
+     * there so that the directory a site is built in is never offered to {@code git add}.
+     */
     private void cleanOutputDirectory() throws IOException {
         if (Files.exists(outDir)) {
             Files.walkFileTree(outDir, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    Files.delete(file);
+                    if (!file.equals(outDir.resolve(BuildStages.IGNORE_FILE))) Files.delete(file);
                     return FileVisitResult.CONTINUE;
                 }
                 @Override
                 public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
-                    Files.delete(dir);
+                    if (!dir.equals(outDir)) Files.delete(dir);
                     return FileVisitResult.CONTINUE;
                 }
             });
