@@ -1,5 +1,7 @@
 package com.scivicslab.htmlsaurus;
 
+import com.scivicslab.pojoactor.core.ActorRef;
+import com.scivicslab.pojoactor.core.ActorSystem;
 import com.scivicslab.pojoactor.core.ManagedThreadPool;
 
 import java.nio.file.Path;
@@ -7,8 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
 import java.util.logging.Logger;
 
@@ -73,53 +74,75 @@ final class SemanticIndex {
     }
 
     /**
-     * Computes top-K within-locale neighbours for every entry on a pool of real threads that lasts for this one call.
+     * Computes top-K within-locale neighbours for every entry on an actor system that lasts for this one call.
      * Half of the machine's cores, so that a reload of the index does not take the whole machine.
      */
     private static int[][] computeNeighbours(List<Entry> entries, int topK) {
         int threads = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
-        ManagedThreadPool pool = new ManagedThreadPool(threads);
+        ActorSystem system = new ActorSystem("semantic-neighbours", threads);
         try {
-            return computeNeighbours(entries, topK, pool);
+            return computeNeighbours(entries, topK, system);
         } finally {
-            pool.shutdown();
+            system.terminate();
+        }
+    }
+
+    /** One contiguous range of entries, whose neighbours one actor computes. */
+    private static final class NeighbourRange {
+        private final List<Entry> entries;
+        private final int from;
+        private final int to;
+        private final int topK;
+
+        NeighbourRange(List<Entry> entries, int from, int to, int topK) {
+            this.entries = entries;
+            this.from = from;
+            this.to = to;
+            this.topK = topK;
+        }
+
+        int[][] compute() {
+            int[][] part = new int[to - from][];
+            for (int i = from; i < to; i++) {
+                part[i - from] = neighboursOf(entries, i, topK);
+            }
+            return part;
         }
     }
 
     /**
-     * Computes top-K within-locale neighbours for every entry on the given pool: the entries are cut into contiguous
-     * ranges, one task per range, and the caller waits for all of them. The caller must not be a thread of {@code pool}
-     * (it would wait for work no thread is left to run) and must not be inside an actor's message, which this wait
-     * would hold up; a virtual thread, as a Job's, may wait here.
+     * Computes top-K within-locale neighbours for every entry on the managed pool of {@code system}: the entries are cut
+     * into contiguous ranges, one actor per range, and the caller joins the answers. The caller must not be inside an
+     * actor's message of {@code system}, which this wait would hold up; a virtual thread, as a Job's, may wait here.
      */
-    static int[][] computeNeighbours(List<Entry> entries, int topK, ManagedThreadPool pool) {
+    static int[][] computeNeighbours(List<Entry> entries, int topK, ActorSystem system) {
         int n = entries.size();
         int[][] result = new int[n][];
         if (n == 0) {
             return result;
         }
+        ManagedThreadPool pool = system.getManagedThreadPool();
         int ranges = Math.min(n, Math.max(1, pool.getCorePoolSize() * 4));
-        List<Future<?>> pending = new ArrayList<>(ranges);
+        String run = java.util.UUID.randomUUID().toString();
+        List<CompletableFuture<int[][]>> parts = new ArrayList<>(ranges);
         for (int r = 0; r < ranges; r++) {
             int from = (int) ((long) n * r / ranges);
             int to = (int) ((long) n * (r + 1) / ranges);
-            pending.add(pool.submit(() -> {
-                for (int i = from; i < to; i++) {
-                    result[i] = neighboursOf(entries, i, topK);
-                }
-            }));
+            ActorRef<NeighbourRange> range = system.actorOf("neighbours-" + run + "-" + r,
+                    new NeighbourRange(entries, from, to, topK));
+            parts.add(range.ask(NeighbourRange::compute, pool));
         }
         try {
-            for (Future<?> f : pending) {
-                f.get();
+            for (int r = 0; r < ranges; r++) {
+                int[][] part = parts.get(r).join();
+                System.arraycopy(part, 0, result, (int) ((long) n * r / ranges), part.length);
             }
-        } catch (InterruptedException e) {
-            pending.forEach(f -> f.cancel(true));
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while computing neighbours", e);
-        } catch (ExecutionException e) {
-            pending.forEach(f -> f.cancel(true));
+        } catch (java.util.concurrent.CompletionException e) {
             throw new IllegalStateException("Neighbour computation failed", e.getCause());
+        } finally {
+            for (int r = 0; r < ranges; r++) {
+                system.removeActor("neighbours-" + run + "-" + r);
+            }
         }
         return result;
     }

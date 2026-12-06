@@ -8,7 +8,6 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import com.scivicslab.pojoactor.core.ActorRef;
 import com.scivicslab.pojoactor.core.ActorSystem;
@@ -43,8 +42,8 @@ public class SiteBuilder {
     private final String defaultLocale;
     /** All available locale codes in display order (including currentLocale); empty if i18n is not configured. */
     private final List<String> allLocales;
-    /** Pages collected during build for feed and sitemap generation. Thread-safe for parallelStream. */
-    private final List<PageInfo> builtPages = new CopyOnWriteArrayList<>();
+    /** The pages that feeds and the sitemap list, in the order of the source files; filled after the conversion has ended. */
+    private final List<PageInfo> builtPages = new ArrayList<>();
 
     private final PageRenderer pageRenderer;
 
@@ -280,15 +279,23 @@ public class SiteBuilder {
      * {@code BuildParallelization_260822_oo01}).
      */
     private void convertMarkdownFiles(List<Path[]> mdFiles, SiteNode root, List<SiteNode> pageOrder) {
+        builtPages.clear();
         ActorSystem buildSystem = new ActorSystem("site-builder", buildThreads);
         try {
-            List<CompletableFuture<Void>> futures = new ArrayList<>(mdFiles.size());
+            // ask with the pool: each conversion runs on one of the buildThreads pool threads, not on a thread of its own.
+            var pool = buildSystem.getManagedThreadPool();
+            List<CompletableFuture<PageInfo>> futures = new ArrayList<>(mdFiles.size());
             for (Path[] pair : mdFiles) {
                 ActorRef<PageConverter> ref = buildSystem.actorOf(
                         pair[1].toString(), new PageConverter(this, pair[0], pair[1], root, pageOrder));
-                futures.add(ref.tell(PageConverter::convert));
+                futures.add(ref.ask(PageConverter::convert, pool));
             }
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+            // Each page reports its own entry; collecting them here, in file order, shares no list between the actors.
+            for (CompletableFuture<PageInfo> f : futures) {
+                PageInfo info = f.join();
+                if (info != null) builtPages.add(info);
+            }
         } finally {
             buildSystem.terminate();
         }
@@ -400,9 +407,9 @@ public class SiteBuilder {
             this.pageOrder = pageOrder;
         }
 
-        void convert() {
+        PageInfo convert() {
             try {
-                builder.convertPage(mdFile, rel, root, pageOrder);
+                return builder.convertPage(mdFile, rel, root, pageOrder);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
@@ -417,7 +424,7 @@ public class SiteBuilder {
      * @param root   the site navigation tree
      * @throws IOException if file I/O fails
      */
-    private void convertPage(Path mdFile, Path rel, SiteNode root, List<SiteNode> pageOrder) throws IOException {
+    private PageInfo convertPage(Path mdFile, Path rel, SiteNode root, List<SiteNode> pageOrder) throws IOException {
         String source = FormulaSource.readAsLatex(mdFile);
         String[] fm = converter.parseFrontmatter(source);
         String title = fm[0].isBlank()
@@ -479,17 +486,19 @@ public class SiteBuilder {
         // Git last-modified date (short for display, ISO for feeds)
         String lastUpdated = gitLastModified(mdFile);
 
-        // Collect page info for feeds/sitemap
+        // Page info for feeds/sitemap, handed back to the caller
+        PageInfo info = null;
         if (config.docusaurus().siteUrl() != null) {
             boolean isNonDefaultLocale = currentLocale != null && !currentLocale.equals(defaultLocale);
             String absUrl = config.docusaurus().siteUrl() + (isNonDefaultLocale ? "/" + currentLocale : "") + currentPath;
-            builtPages.add(new PageInfo(title, absUrl, FeedGenerator.plainText(body, 100), FeedGenerator.gitLastModifiedIso(mdFile)));
+            info = new PageInfo(title, absUrl, FeedGenerator.plainText(body, 100), FeedGenerator.gitLastModifiedIso(mdFile));
         }
 
         String html = renderPage(title, contentHtml, root, prefix, currentPath, topSection, rawRelPath,
                                   prevHref, prevLabel, nextHref, nextLabel, lastUpdated, fm[2], hasRuleFile(mdFile));
         Files.writeString(outFile, html);
         System.out.println("  " + outFile);
+        return info;
     }
 
     /**

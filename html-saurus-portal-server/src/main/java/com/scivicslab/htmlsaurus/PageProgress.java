@@ -5,7 +5,6 @@ import com.scivicslab.pojoactor.core.ActorSystem;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The bookkeeping of one page translation ({@link PageTranslationJob}): which blocks are being translated, which blocks
@@ -31,8 +30,6 @@ final class PageProgress {
     record Counts(int finished, int failed, int total) {
         boolean complete() { return finished >= total; }
     }
-
-    private static final AtomicLong NAMES = new AtomicLong();
 
     private final TranslationCache cache;
     private final int total;
@@ -66,12 +63,13 @@ final class PageProgress {
      *
      * @param translated the translation, or {@code null} when it failed
      */
-    void settle(String key, String translated) {
+    Counts settle(String key, String translated) {
         int blocks = waiting.getOrDefault(key, 0);
         waiting.remove(key);
         if (translated != null) cache.put(key, translated);
         else failed += blocks;
         finished += blocks;
+        return counts();
     }
 
     Counts counts() {
@@ -80,7 +78,7 @@ final class PageProgress {
 
     /** Puts one page's bookkeeping into {@code system} under a name of its own; remove it with {@code removeActor}. */
     static ActorRef<PageProgress> host(ActorSystem system, TranslationCache cache, int total, String[] nameOut) {
-        String name = "page-progress-" + NAMES.incrementAndGet();
+        String name = "page-progress-" + java.util.UUID.randomUUID();
         nameOut[0] = name;
         return system.actorOf(name, new PageProgress(cache, total));
     }

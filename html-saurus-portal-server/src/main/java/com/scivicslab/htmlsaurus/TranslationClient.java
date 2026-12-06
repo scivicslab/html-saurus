@@ -1,7 +1,6 @@
 package com.scivicslab.htmlsaurus;
 
 import com.scivicslab.gpubroker.client.GpuBrokerClient;
-import com.scivicslab.gpubroker.client.GpuBrokerClientException;
 import com.scivicslab.gpubroker.client.JobResult;
 import com.scivicslab.gpubroker.client.Priority;
 import com.scivicslab.pojoactor.core.ActorRef;
@@ -16,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -268,27 +268,20 @@ public class TranslationClient {
      *         the job, the job fails, or the answer has no content
      */
     CompletableFuture<String> translateViaBroker(GpuBrokerClient broker, String text, String targetLang) {
-        CompletableFuture<String> out = new CompletableFuture<>();
         String model = currentModel();
         byte[] body = buildRequestJson(text, targetLang, model).getBytes(StandardCharsets.UTF_8);
-        try {
-            broker.submit(queueNameFor(model), body, "application/json", Priority.FOREGROUND, result -> {
-                if (result.status() != JobResult.Status.DONE) {
-                    out.completeExceptionally(new IOException(
-                            "translation failed via gpu-broker: " + result.error()));
-                    return;
-                }
-                String content = parseContent(new String(result.body(), StandardCharsets.UTF_8));
-                if (content == null) {
-                    out.completeExceptionally(new IOException("translation answer has no content"));
-                } else {
-                    out.complete(content);
-                }
-            });
-        } catch (GpuBrokerClientException e) {
-            out.completeExceptionally(e);
-        }
-        return out;
+        return BrokerCalls.submit(broker, queueNameFor(model), body, "application/json", Priority.FOREGROUND)
+                .thenApply(result -> {
+                    if (result.status() != JobResult.Status.DONE) {
+                        throw new CompletionException(new IOException(
+                                "translation failed via gpu-broker: " + result.error()));
+                    }
+                    String content = parseContent(new String(result.body(), StandardCharsets.UTF_8));
+                    if (content == null) {
+                        throw new CompletionException(new IOException("translation answer has no content"));
+                    }
+                    return content;
+                });
     }
 
     /**
@@ -300,23 +293,17 @@ public class TranslationClient {
      *         fails, or the answer has no content
      */
     CompletableFuture<String> chatViaBroker(GpuBrokerClient broker, String system, String user) {
-        CompletableFuture<String> out = new CompletableFuture<>();
         String model = currentModel();
         byte[] body = chatRequestJson(system, user, model, 0.0).getBytes(StandardCharsets.UTF_8);
-        try {
-            broker.submit(queueNameFor(model), body, "application/json", Priority.FOREGROUND, result -> {
-                if (result.status() != JobResult.Status.DONE) {
-                    out.completeExceptionally(new IOException("chat failed via gpu-broker: " + result.error()));
-                    return;
-                }
-                String content = parseContent(new String(result.body(), StandardCharsets.UTF_8));
-                if (content == null) out.completeExceptionally(new IOException("the answer has no content"));
-                else out.complete(content);
-            });
-        } catch (GpuBrokerClientException e) {
-            out.completeExceptionally(e);
-        }
-        return out;
+        return BrokerCalls.submit(broker, queueNameFor(model), body, "application/json", Priority.FOREGROUND)
+                .thenApply(result -> {
+                    if (result.status() != JobResult.Status.DONE) {
+                        throw new CompletionException(new IOException("chat failed via gpu-broker: " + result.error()));
+                    }
+                    String content = parseContent(new String(result.body(), StandardCharsets.UTF_8));
+                    if (content == null) throw new CompletionException(new IOException("the answer has no content"));
+                    return content;
+                });
     }
 
     /** Whether {@link #translate} should skip attempting a connection at time {@code nowMs}. */

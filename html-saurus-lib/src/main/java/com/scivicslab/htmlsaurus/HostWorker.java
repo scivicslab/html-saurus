@@ -1,5 +1,9 @@
 package com.scivicslab.htmlsaurus;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
 /**
  * Asks one host about its URLs, one after another, leaving a pause between the starts.
  *
@@ -24,10 +28,14 @@ final class HostWorker {
             long waitMs = intervalMs - (System.nanoTime() - lastStartNanos) / 1_000_000;
             if (waitMs > 0) {
                 try {
-                    Thread.sleep(waitMs);
+                    // The pause is a future that ends after the delay, waited for on the spot on this actor's virtual thread.
+                    CompletableFuture.runAsync(() -> { },
+                            CompletableFuture.delayedExecutor(waitMs, TimeUnit.MILLISECONDS, Runnable::run)).get();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return new ExternalLinkChecker.Outcome(ExternalLinkChecker.Kind.UNCERTAIN, 0, "interrupted");
+                } catch (ExecutionException e) {
+                    return new ExternalLinkChecker.Outcome(ExternalLinkChecker.Kind.UNCERTAIN, 0, "pause failed");
                 }
             }
         }

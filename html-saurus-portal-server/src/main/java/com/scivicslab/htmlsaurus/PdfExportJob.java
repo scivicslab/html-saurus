@@ -97,6 +97,25 @@ final class PdfExportJob {
         return name.replaceAll("[^\\p{L}\\p{N}._-]", "_") + ".pdf";
     }
 
+    /** What one turn of the project's lane produces. */
+    private record Built(PdfExportPlan plan, PdfExportHtml.Prepared combined) {}
+
+    /** The work done inside the project's turn; {@code null} when the job was stopped meanwhile. */
+    private Built buildAndCollect(Job<ExportOutcome> job, int steps) throws Exception {
+        job.phase(PHASE_BUILDING_THE_HTML);
+        if (!rebuild.rebuildHtml()) {
+            throw new IllegalStateException("The HTML of " + project + " could not be built; the portal's log says why");
+        }
+        if (job.isTerminal()) return null;
+        job.progress(1, steps);
+        job.phase("Collecting the documents");
+        SiteNode root = new NavTreeBuilder(docsDir, new MarkdownConverter(), null, null, null).build();
+        PdfExportPlan plan = PdfExportPlan.planOfDirectory(root, dirRel, project);
+        if (plan.parts().isEmpty()) throw new IllegalStateException("No document is under docs/" + dirRel);
+        String source = project + "/docs" + (dirRel.isBlank() ? "" : "/" + dirRel.replaceAll("^/+|/+$", ""));
+        return new Built(plan, PdfExportHtml.prepare(plan, source, staticDir, workDir.resolve("images")));
+    }
+
     /**
      * Makes the PDF. The job ends in error when the HTML cannot be built, the printed PDF does not say where a part
      * starts, or the page numbers do not settle within {@link #PRINT_ATTEMPTS} printings.
@@ -110,25 +129,11 @@ final class PdfExportJob {
         Path printed = workDir.resolve("printed.pdf");
         try {
             job.progress(0, steps);
-            PdfExportPlan plan;
-            PdfExportHtml.Prepared combined;
-            long ticket = projectTurn.enter();
-            try {
-                job.phase(PHASE_BUILDING_THE_HTML);
-                if (!rebuild.rebuildHtml()) {
-                    throw new IllegalStateException("The HTML of " + project + " could not be built; the portal's log says why");
-                }
-                if (job.isTerminal()) return;
-                job.progress(1, steps);
-                job.phase("Collecting the documents");
-                SiteNode root = new NavTreeBuilder(docsDir, new MarkdownConverter(), null, null, null).build();
-                plan = PdfExportPlan.planOfDirectory(root, dirRel, project);
-                if (plan.parts().isEmpty()) throw new IllegalStateException("No document is under docs/" + dirRel);
-                String source = project + "/docs" + (dirRel.isBlank() ? "" : "/" + dirRel.replaceAll("^/+|/+$", ""));
-                combined = PdfExportHtml.prepare(plan, source, staticDir, workDir.resolve("images"));
-            } finally {
-                projectTurn.leave(ticket);
-            }
+            // The rebuild and the reading of the built pages are one turn of this project's lane.
+            Built built = projectTurn.run(() -> buildAndCollect(job, steps));
+            if (built == null) return;
+            PdfExportPlan plan = built.plan();
+            PdfExportHtml.Prepared combined = built.combined();
             if (job.isTerminal()) return;
 
             Map<Integer, Integer> shown = Map.of();

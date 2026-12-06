@@ -2,71 +2,78 @@ package com.scivicslab.htmlsaurus;
 
 import com.scivicslab.pojoactor.core.ActorRef;
 import com.scivicslab.pojoactor.core.ActorSystem;
-
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicLong;
+import com.scivicslab.pojoactor.core.ManagedThreadPool;
 
 /**
  * Lets one piece of long work at a time run for a key: an export's rebuild of one project's HTML, or a scan of the works
- * directory. It replaces a lock held across that work.
+ * directory.
  *
- * <p>A plain POJO, hosted as an actor ({@link #host}) and a leaf: it keeps, for each key, the queue of those who want their
- * turn, and the head of the queue is the one that has it. It runs none of the work and waits on nothing. A caller that must
- * wait is handed a callback to run when its turn comes; {@link #leave} returns the callback of the next in line, and the
- * caller of {@code leave} runs it, outside the actor. Waiting itself happens in {@link Turn}, on the waiter's own thread.</p>
+ * <p>Every key has its own actor, a {@link Lane}, and the actor's mailbox is the queue: work sent to a lane runs in the
+ * order it was sent, one at a time, on the system's managed thread pool. No ticket, no hand-completed future and no
+ * waiting on the gate itself: the only wait is the caller's {@code join()} on the future that {@code ask} returned.</p>
+ *
+ * <p>The gate is the one place that creates lanes ({@link #laneFor}); it does nothing else, and it runs none of the work.</p>
  */
 final class ProjectBuildGate {
 
     /** The name of the actor in the portal's {@link ActorSystem}. */
     static final String ACTOR = "project-build-gate";
 
-    private record Waiter(long ticket, Runnable granted) {}
+    private static final String LANE_PREFIX = ACTOR + ":";
 
-    private final Map<String, Deque<Waiter>> queues = new HashMap<>();
-
-    /** Joins the queue of {@code key}. @return whether the turn is the caller's now; if not, {@code granted} will be run */
-    boolean enter(String key, long ticket, Runnable granted) {
-        Deque<Waiter> queue = queues.computeIfAbsent(key, k -> new ArrayDeque<>());
-        queue.add(new Waiter(ticket, granted));
-        return queue.size() == 1;
+    /** A piece of work that may throw a checked exception. */
+    @FunctionalInterface
+    interface Work<R> {
+        R run() throws Exception;
     }
 
-    /**
-     * Ends a turn, or withdraws a wait that was never granted.
-     *
-     * @return what to run for the next in line, or {@code null} when none is waiting or the ticket was not at the head
-     */
-    Runnable leave(String key, long ticket) {
-        Deque<Waiter> queue = queues.get(key);
-        if (queue == null) return null;
-        boolean head = !queue.isEmpty() && queue.peekFirst().ticket() == ticket;
-        queue.removeIf(w -> w.ticket() == ticket);
-        if (queue.isEmpty()) {
-            queues.remove(key);
-            return null;
+    /** The queue of one key. Stateless: the order comes from the actor's mailbox. */
+    static final class Lane {
+        /** Runs {@code work}; a checked exception it throws crosses the actor's boundary wrapped in a {@link Failure}. */
+        <R> R run(Work<R> work) {
+            try {
+                return work.run();
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Exception e) {
+                throw new Failure(e);
+            }
         }
-        return head ? queue.peekFirst().granted() : null;
     }
 
-    /** @return how many are in line for {@code key}, the one with the turn included */
-    int inLine(String key) {
-        Deque<Waiter> queue = queues.get(key);
-        return queue == null ? 0 : queue.size();
+    /** Carries a checked exception out of a lane's message. */
+    private static final class Failure extends RuntimeException {
+        Failure(Exception cause) {
+            super(cause);
+        }
+    }
+
+    /** A lane and the pool its work runs on. */
+    record Handle(ActorRef<Lane> lane, ManagedThreadPool pool) {}
+
+    private final ActorSystem system;
+
+    private ProjectBuildGate(ActorSystem system) {
+        this.system = system;
+    }
+
+    /** The lane of {@code key}, created by its first caller. */
+    Handle laneFor(String key) {
+        String name = LANE_PREFIX + key;
+        ActorRef<Lane> lane = system.getActor(name);
+        if (lane == null) {
+            lane = system.actorOf(name, new Lane());
+        }
+        return new Handle(lane, system.getManagedThreadPool());
     }
 
     /** Puts one gate into {@code system} as the actor named {@link #ACTOR}. */
     static ActorRef<ProjectBuildGate> host(ActorSystem system) {
-        return system.actorOf(ACTOR, new ProjectBuildGate());
+        return system.actorOf(ACTOR, new ProjectBuildGate(system));
     }
 
     /** The turns of one key, as the work asks for them. Holds no state of its own, so one may be shared. */
     static final class Turn {
-        private static final AtomicLong TICKETS = new AtomicLong();
-
         private final ActorRef<ProjectBuildGate> gate;
         private final String key;
 
@@ -76,31 +83,21 @@ final class ProjectBuildGate {
         }
 
         /**
-         * Waits for the turn on the caller's thread.
-         *
-         * @return the ticket to hand to {@link #leave}
-         * @throws InterruptedException if interrupted while waiting; the place in line is given up
+         * Runs {@code work} when every piece of work sent to this key before it has finished, and returns what it returned.
+         * A checked exception the work throws is thrown here as it was.
          */
-        long enter() throws InterruptedException {
-            long ticket = TICKETS.incrementAndGet();
-            CompletableFuture<Void> granted = new CompletableFuture<>();
-            boolean now = gate.ask(g -> g.enter(key, ticket, () -> granted.complete(null))).join();
-            if (!now) {
-                try {
-                    granted.get();
-                } catch (InterruptedException e) {
-                    leave(ticket);
-                    throw e;
-                } catch (java.util.concurrent.ExecutionException e) {
-                    throw new IllegalStateException(e);   // granted is only ever completed normally
+        <R> R run(Work<R> work) throws Exception {
+            Handle handle = gate.ask(g -> g.laneFor(key)).join();
+            try {
+                return handle.lane().ask(l -> l.run(work), handle.pool()).join();
+            } catch (java.util.concurrent.CompletionException e) {
+                for (Throwable t = e; t != null; t = t.getCause()) {
+                    if (t instanceof Failure f) throw (Exception) f.getCause();
                 }
+                if (e.getCause() instanceof RuntimeException r) throw r;
+                if (e.getCause() instanceof Error err) throw err;
+                throw e;
             }
-            return ticket;
-        }
-
-        void leave(long ticket) {
-            Runnable next = gate.ask(g -> g.leave(key, ticket)).join();
-            if (next != null) next.run();
         }
     }
 }

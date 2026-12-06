@@ -36,3 +36,9 @@ E2Eプログラムの結果を報告するとき、`DocIdResolutionE2E`につい
 
 - 事象: 別の作業の未コミットの変更と同じファイル（`PortalServer.java`）に自分の変更が混ざっていたので、`git diff -U0` から自分のハンクだけを選んで `git apply --cached --unidiff-zero` で index に載せた。コンテキストの無い挿入ハンクは、行番号だけで位置が決まり、`/api/related` のブロックの内側と、Javadoc の途中に入った。作業ツリーではコンパイルもテストも通っていたので、気づかずに push した。リリース用のクリーンな clone でビルドして、初めてコンパイルエラーと 2 件のテスト失敗で分かった。
 - ルール: 一部の変更だけをコミットするときは、(1) 位置の曖昧なハンク選択を避け、HEAD の内容に自分の編集を当て直した内容を `git hash-object -w` と `git update-index --cacheinfo` で index に載せる、(2) push の前に、コミットされる木そのもの（クリーンな clone か `git stash --keep-index`）でビルドとテストを通す。作業ツリーで通ることは、コミットされる木で通ることを保証しない。
+
+
+## 「全部 POJO-actor に」と言われたら、待つ・数える・順番を持つ・時間を測る、の 4 種を全部探す
+
+- 事象: 自前の非同期は Thread や ExecutorService だけではない。`synchronized` の取得待ち、ticket と `get()` で作った順番待ち、`volatile` の旗、`AtomicLong` の名前の連番、1 秒ごとの `get(1s)` の見張り、`setExecutor(null)`（受け付けスレッドで逐次処理）も、同じ「自前の並行制御」だった。
+- ルール: 棚卸しは構文の一覧（thread / executor / latch / lock / volatile / sleep / `supplyAsync`）を機械的に走査し、さらに「待つ」「順番を持つ」「状態を守る」「時間を測る」の 4 つの役割で読み直す。置き換えの形は、状態を守るなら 1 つの POJO を actor にして mailbox を使い、順番なら key ごとの actor にし、待ちなら `ask().join()` かその場の `allOf().join()` にする。

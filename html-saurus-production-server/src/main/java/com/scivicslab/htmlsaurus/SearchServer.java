@@ -36,6 +36,7 @@ public class SearchServer {
     private final Path staticDir;
     private final int port;
     private final ActorSystem searcherSystem = new ActorSystem("searcher-system");
+    private final RequestActors requests = new RequestActors(searcherSystem);
     private final ActorRef<LuceneSearcher> searcher;
     private final Map<String, ActorRef<LuceneSearcher>> localeSearchers = new HashMap<>();
     /** Every path declared in start(), whether or not this deployment registered its handler. */
@@ -77,6 +78,11 @@ public class SearchServer {
      *
      * @return this server
      */
+    /** Waits for the requests accepted so far to end; call it after {@code stop} and before closing the access log. */
+    public void drain() {
+        requests.drain();
+    }
+
     public SearchServer withAccessLog(AccessLog log) {
         this.accessLog = log;
         return this;
@@ -101,9 +107,10 @@ public class SearchServer {
 
         register(server, "/", PUBLIC, () -> this::handleStatic);
 
-        server.setExecutor(null);
+        server.setExecutor(requests);
         server.start();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            requests.drain();   // a request in flight still gets its line in the access log
             if (accessLog != null) accessLog.close();
             searcherSystem.terminate();
         }));

@@ -5,11 +5,9 @@ import com.scivicslab.jobregistry.Job;
 import com.scivicslab.pojoactor.core.ActorRef;
 import com.scivicslab.pojoactor.core.ActorSystem;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -53,9 +51,6 @@ class PageTranslationJob {
         this.system = system;
     }
 
-    /** Set by every translation that ends; the job's loop swaps it before it reads the counts, so no end is missed. */
-    private volatile CompletableFuture<Void> wake = new CompletableFuture<>();
-
     /**
      * Translates every block that is not cached yet.
      *
@@ -71,6 +66,8 @@ class PageTranslationJob {
         String[] name = new String[1];
         ActorRef<PageProgress> progress = PageProgress.host(system, cache, total, name);
         try {
+            // One settle message per started translation; the job ends when every one of them has been answered.
+            List<CompletableFuture<PageProgress.Counts>> settled = new ArrayList<>();
             for (Block block : blocks) {
                 if (job.isTerminal()) {
                     return;   // stop() got here first; what is already translated stays cached
@@ -80,35 +77,22 @@ class PageTranslationJob {
                 if (admission == PageProgress.Admission.TRANSLATE) {
                     // May hold the caller: the broker's queue paces the page here, outside the actor.
                     CompletableFuture<String> future = translator.translate(block.text(), block.lang());
-                    future.whenComplete((text, error) -> {
+                    settled.add(future.handle((text, error) -> {
                         if (error != null) logger.log(Level.WARNING, "Page translation: a block failed", error);
-                        String translated = error == null ? text : null;
-                        // The next message of this actor answers after this one, so a read after the wake sees it.
-                        progress.ask(p -> { p.settle(key, translated); return 0; })
-                                .whenComplete((ignored, e) -> wake.complete(null));
-                    });
+                        return error == null ? text : null;
+                    }).thenCompose(translated -> progress.ask(p -> p.settle(key, translated)))
+                      .thenApply(counts -> {
+                          job.progress(counts.finished(), total);
+                          return counts;
+                      }));
                 }
                 job.progress(progress.ask(PageProgress::counts).join().finished(), total);
             }
-            while (true) {
-                if (job.isTerminal()) {
-                    return;
-                }
-                wake = new CompletableFuture<>();
-                PageProgress.Counts counts = progress.ask(PageProgress::counts).join();
-                job.progress(counts.finished(), total);
-                if (counts.complete()) {
-                    job.phase(counts.failed() == 0 ? "" : counts.failed() + " block(s) failed");
-                    return;
-                }
-                try {
-                    // A stop carries no message to this job, so the wait is bounded and the stop looked for again.
-                    wake.get(1, TimeUnit.SECONDS);
-                } catch (TimeoutException e) {
-                    // look again
-                } catch (ExecutionException e) {
-                    // wake is only ever completed normally
-                }
+            CompletableFuture.allOf(settled.toArray(new CompletableFuture[0])).join();
+            PageProgress.Counts counts = progress.ask(PageProgress::counts).join();
+            job.progress(counts.finished(), total);
+            if (!job.isTerminal() && counts.complete()) {
+                job.phase(counts.failed() == 0 ? "" : counts.failed() + " block(s) failed");
             }
         } finally {
             system.removeActor(name[0]);

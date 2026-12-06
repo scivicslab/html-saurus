@@ -441,3 +441,29 @@ Review (chapter split):
   book of its own, so with the option on it is written under `<destPath>/<PDF name>/` (`ChapterSplitter.bookDirectoryName`);
   otherwise every book's `Chap01` would land in the same directory. Checked by hand with two PDFs on a throwaway portal
   (`Book One/Chap01..03`, `Book Two/Chap01..02`), and by `ImportTabE2E` T-7. Full `mvn install`: portal-server 208 tests, green.
+
+
+---
+
+# Actor-only async (branch `actor-only-async`)
+
+Goal: no handmade async in html-saurus. Every wait, queue, timer and thread goes through POJO-actor (tell/ask, managed pool,
+Scheduler). The only future allowed is the one tell/ask returns, composed or joined on the spot.
+
+- [x] Inventory every construct (thread, executor, latch, synchronized, volatile, polling, hand-completed future, commonPool)
+- [x] `ProjectBuildGate`: one lane actor per key, the mailbox is the queue (no tickets, no hand-completed future)
+- [x] `PageTranslationJob`: no wake future and no poll loop; one settle message per translation, `allOf().join()`
+- [x] `TranslationCache`: store actor instead of `synchronized`
+- [x] `FormulaSource`: immutable holder instead of `static synchronized`
+- [x] `SiteBuilder`: conversions bounded by the managed pool, pages collected in file order
+- [x] `SemanticIndex`: range actors instead of pool futures
+- [x] `HttpServer` executors: `RequestActors` (one actor per request) in portal and production servers
+- [x] Process waits via `Process.onExit()`; broker callbacks bridged in one place (`BrokerCalls`)
+- [x] Tests for the changed APIs (`ProjectBuildGateTest`, `SemanticIndexPoolTest`)
+- [ ] Tests for `RequestActors`, `ExportBuilds`, `BrokerCalls`, `SiteBuilder` page order, `TranslationCache` concurrency
+- [ ] Reproduce odd behaviours on the old code (red) and show them gone on the new code (green)
+- [ ] Full `mvn` build and tests on W206 (no `-DskipTests`, `rm -rf target` first)
+- [ ] Commit on the branch; no push; do not restart the live apps on 28001/28009
+
+Residual boundaries to report: `BrokerCalls` (gpu-broker-client has a callback API only), the `HostWorker` pause (POJO-actor has
+no delay future), the two JVM shutdown hooks, and test scaffolding.

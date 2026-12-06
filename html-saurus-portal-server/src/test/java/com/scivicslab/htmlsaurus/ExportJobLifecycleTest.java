@@ -162,11 +162,11 @@ class ExportJobLifecycleTest {
         java.util.concurrent.CountDownLatch rebuilding = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch finish = new java.util.concurrent.CountDownLatch(1);
         // A rebuild that takes as long as the test wants, in the place of the builder.
-        portal.portalServer.exportHtmlBuild = project -> () -> {
+        portal.portalServer.replaceExportHtmlBuild(project -> () -> {
             rebuilding.countDown();
             finish.await();
             return true;
-        };
+        });
         try {
             String jobId = ExportPortalTestSupport.jobIdOf(portal.post(base + "/api/export/pdf/start", "{\"project\":\"proj\",\"dir\":\"A\"}").body());
             assertTrue(rebuilding.await(10, java.util.concurrent.TimeUnit.SECONDS), "the rebuild did not start");
