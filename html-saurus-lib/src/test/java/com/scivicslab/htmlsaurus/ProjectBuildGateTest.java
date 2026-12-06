@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -71,18 +70,17 @@ class ProjectBuildGateTest {
     @Test
     void ofManyCallersOnOneKey_neverTwoAtOnce_andAllGetTheirs() throws Exception {
         ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(actor, "one");
-        AtomicInteger inside = new AtomicInteger();
-        AtomicInteger most = new AtomicInteger();
+        ActorRef<Meter> meter = system.actorOf("meter", new Meter());
         // Callers are actors' asks on the managed pool, not threads made here.
         // Each caller is an actor of its own, so only the gate can keep them apart.
         List<CompletableFuture<Integer>> done = new ArrayList<>();
         for (int i = 0; i < 32; i++) {
             int n = i;
             ActorRef<Callers> caller = system.actorOf("caller-" + n, new Callers());
-            done.add(caller.ask(c -> c.call(turn, n, inside, most), system.getManagedThreadPool()));
+            done.add(caller.ask(c -> c.call(turn, n, meter), system.getManagedThreadPool()));
         }
         CompletableFuture.allOf(done.toArray(new CompletableFuture[0])).join();
-        assertEquals(1, most.get());
+        assertEquals(1, meter.ask(Meter::most).join());
         assertEquals(32, done.size());
     }
 
@@ -106,11 +104,18 @@ class ProjectBuildGateTest {
     void keysDoNotWaitForEachOther() throws Exception {
         ProjectBuildGate.Handle a = actor.ask(g -> g.laneFor("a")).join();
         ProjectBuildGate.Handle b = actor.ask(g -> g.laneFor("b")).join();
-        CompletableFuture<String> bDone = new CompletableFuture<>();
-        // a's work holds its lane until b's work has run: it can only end if b did not wait for a.
-        CompletableFuture<String> aResult = a.lane().ask(l -> l.run(() -> bDone.get(10, java.util.concurrent.TimeUnit.SECONDS)), a.pool());
-        b.lane().ask(l -> l.<String>run(() -> { bDone.complete("b ran"); return "b"; }), b.pool()).join();
-        assertEquals("b ran", aResult.join());
+        // The order of events is kept by an actor of its own, so no list is shared between lanes.
+        ActorRef<List<String>> events = system.actorOf("events", new ArrayList<String>());
+        // a's work holds its lane for a while; b's work must run, and end, inside that while.
+        Hold bRan = new Hold();
+        CompletableFuture<String> aResult = a.lane().ask(l -> l.run(() -> {
+            assertTrue(bRan.await(), "b never ran while a held its lane");
+            events.tell(e -> e.add("a")).join();
+            return "a";
+        }), a.pool());
+        b.lane().ask(l -> l.<String>run(() -> { events.tell(e -> e.add("b")).join(); bRan.open(); return "b"; }), b.pool()).join();
+        aResult.join();
+        assertEquals(List.of("b", "a"), events.ask(e -> List.copyOf(e)).join());
     }
 
     @Test
@@ -125,13 +130,13 @@ class ProjectBuildGateTest {
 
     /** A POJO whose method takes a turn: the work of one caller. */
     static final class Callers {
-        int call(ProjectBuildGate.Turn turn, int n, AtomicInteger inside, AtomicInteger most) {
+        int call(ProjectBuildGate.Turn turn, int n, ActorRef<Meter> meter) {
             try {
                 return turn.run(() -> {
-                    most.accumulateAndGet(inside.incrementAndGet(), Math::max);
+                    meter.tell(Meter::enter).join();
                     // Hold the turn long enough for another caller to overlap if the gate let it.
-                    CompletableFuture.runAsync(() -> { }, CompletableFuture.delayedExecutor(2, java.util.concurrent.TimeUnit.MILLISECONDS, Runnable::run)).get();
-                    inside.decrementAndGet();
+                    Waits.pause(2);
+                    meter.tell(Meter::leave).join();
                     return n;
                 });
             } catch (Exception e) {

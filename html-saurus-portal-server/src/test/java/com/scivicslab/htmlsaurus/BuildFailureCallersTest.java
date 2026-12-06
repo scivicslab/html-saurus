@@ -92,11 +92,9 @@ class BuildFailureCallersTest {
             Matcher m = Pattern.compile("\"jobId\":\"([^\"]+)\"").matcher(started.body());
             assertTrue(m.find(), started.body());
             String last = "";
-            for (int i = 0; i < 300; i++) {
-                last = send(http, "GET", "/api/build-status?jobId=" + m.group(1)).body();
-                if (!last.contains("\"state\":\"running\"")) break;
-                Thread.sleep(100);
-            }
+            String jobId = m.group(1);
+            Waits.untilTrue(100, 30_000, () -> !send(http, "GET", "/api/build-status?jobId=" + jobId).body().contains("\"state\":\"running\""));
+            last = send(http, "GET", "/api/build-status?jobId=" + jobId).body();
             assertTrue(last.contains("\"state\":\"error\""), last);
             assertTrue(last.contains("bad"), last);
         } finally {

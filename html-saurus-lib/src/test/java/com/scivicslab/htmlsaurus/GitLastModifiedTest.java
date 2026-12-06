@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Pins {@link FeedGenerator#gitLastModifiedIso}: the commit time of a committed file, and {@code null}, never git's error text, for a file git cannot date. */
 class GitLastModifiedTest {
 
-    private static void git(Path dir, String... args) throws IOException, InterruptedException {
+    private static void git(Path dir, String... args) throws Exception {
         String[] cmd = new String[args.length + 5];
         cmd[0] = "git";
         cmd[1] = "-c";
@@ -26,7 +26,7 @@ class GitLastModifiedTest {
         System.arraycopy(args, 0, cmd, 5, args.length);
         Process p = new ProcessBuilder(cmd).directory(dir.toFile()).redirectErrorStream(true).start();
         p.getInputStream().readAllBytes();
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS));
+        p.onExit().get(60, TimeUnit.SECONDS);
         assertEquals(0, p.exitValue(), String.join(" ", args));
     }
 

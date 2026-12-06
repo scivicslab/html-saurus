@@ -66,34 +66,34 @@ class ExternalProcessTest {
     }
 
     @Test
-    void aVirtualThreadMayWaitForTheProgram(@TempDir Path dir) throws Exception {
+    void anActorTurnMayWaitForTheProgram(@TempDir Path dir) throws Exception {
         Path s = script(dir, "echo hello");
-        AtomicReference<ExternalProcess.Result> got = new AtomicReference<>();
-        Thread t = Thread.ofVirtual().start(() -> {
-            try {
-                got.set(ExternalProcess.run(List.of(s.toString()), null, Duration.ofSeconds(30)));
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        });
-        t.join(60_000);
-        assertEquals("hello", got.get().output().trim());
+        com.scivicslab.pojoactor.core.ActorSystem system = new com.scivicslab.pojoactor.core.ActorSystem("process-test", 1);
+        try {
+            var caller = system.actorOf("caller", new Object());
+            ExternalProcess.Result got = caller.ask(o -> {
+                try {
+                    return ExternalProcess.run(List.of(s.toString()), null, Duration.ofSeconds(30));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }).get(60, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("hello", got.output().trim());
+        } finally {
+            system.terminate();
+        }
     }
 
     @Test
     void anInterruptedWaitKillsTheProgramAndPassesTheInterruptOn(@TempDir Path dir) throws Exception {
         Path s = script(dir, "sleep 60");
-        AtomicReference<Throwable> thrown = new AtomicReference<>();
-        Thread t = Thread.ofVirtual().start(() -> {
-            try {
-                ExternalProcess.run(List.of(s.toString()), null, Duration.ofSeconds(120));
-            } catch (Throwable e) {
-                thrown.set(e);
-            }
-        });
-        Thread.sleep(500);
-        t.interrupt();
-        t.join(30_000);
-        assertInstanceOf(InterruptedException.class, thrown.get());
+        Thread waiting = Thread.currentThread();
+        Waits.later(500, waiting::interrupt);
+        try {
+            assertThrows(InterruptedException.class,
+                    () -> ExternalProcess.run(List.of(s.toString()), null, Duration.ofSeconds(120)));
+        } finally {
+            Thread.interrupted();
+        }
     }
 }

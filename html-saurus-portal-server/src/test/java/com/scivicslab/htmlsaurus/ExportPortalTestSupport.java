@@ -106,13 +106,11 @@ final class ExportPortalTestSupport {
 
     /** Waits until a job is in the state, or the time is up; returns the state seen last. */
     String waitForState(String base, String jobId, String wanted, int seconds) throws Exception {
-        String state = "";
-        for (int i = 0; i < seconds * 20; i++) {
-            state = stateOf(base, jobId);
-            if (state.equals(wanted)) return state;
-            Thread.sleep(50);
-        }
-        return state;
+        String reached = Waits.until(50, seconds * 1000L, () -> {
+            String state = stateOf(base, jobId);
+            return state.equals(wanted) ? state : null;
+        });
+        return reached != null ? reached : stateOf(base, jobId);
     }
 
     /** @return the export work directories that exist in the system's temporary directory */

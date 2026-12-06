@@ -53,13 +53,15 @@ class PortalRequestThreadsTest {
         HttpServer http = start();
         try {
             HttpClient client = HttpClient.newHttpClient();
-            List<CompletableFuture<Integer>> answers = new ArrayList<>();
-            for (int i = 0; i < 64; i++) {
+            for (int status : Crowd.each(64, i -> {
                 String path = i % 2 == 0 ? "/proj/intro/" : "/api/search?q=Hello";
                 var request = HttpRequest.newBuilder(URI.create("http://localhost:" + http.getAddress().getPort() + path)).build();
-                answers.add(client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(HttpResponse::statusCode));
-            }
-            for (var a : answers) assertEquals(200, a.get(30, TimeUnit.SECONDS));
+                try {
+                    return client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            })) assertEquals(200, status);
         } finally {
             http.stop(0);
         }

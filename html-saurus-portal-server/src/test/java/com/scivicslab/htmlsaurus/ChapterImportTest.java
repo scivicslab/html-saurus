@@ -136,7 +136,7 @@ class ChapterImportTest {
         PdfImportJob work = new PdfImportJob(pdfOf(pages), tempDir, "book", new StubOcrClient(), pagesPerFile,
                 pages, "Book", "proj/docs/dest", () -> done.set(true), planner);
         Job<ImportOutcome> job = registry.submit("pdf", "book.pdf", work::run, System.currentTimeMillis());
-        for (int i = 0; i < 200 && !job.isTerminal(); i++) Thread.sleep(50);
+        Waits.untilTrue(50, 10_000, job::isTerminal);
         assertTrue(job.isTerminal(), "the import did not finish");
         return job;
     }

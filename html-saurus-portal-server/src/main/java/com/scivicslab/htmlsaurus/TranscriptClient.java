@@ -113,7 +113,7 @@ class TranscriptClient {
     private String submitViaBroker(byte[] requestBody) throws IOException {
         JobResult result;
         try {
-            result = BrokerCalls.submit(broker, QUEUE_NAME, requestBody, "application/json", Priority.BACKGROUND)
+            result = broker.submitForResult(QUEUE_NAME, requestBody, "application/json", Priority.BACKGROUND)
                     .orTimeout(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS).join();
         } catch (CompletionException e) {
             if (e.getCause() instanceof TimeoutException) {

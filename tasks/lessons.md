@@ -42,3 +42,14 @@ E2Eプログラムの結果を報告するとき、`DocIdResolutionE2E`につい
 
 - 事象: 自前の非同期は Thread や ExecutorService だけではない。`synchronized` の取得待ち、ticket と `get()` で作った順番待ち、`volatile` の旗、`AtomicLong` の名前の連番、1 秒ごとの `get(1s)` の見張り、`setExecutor(null)`（受け付けスレッドで逐次処理）も、同じ「自前の並行制御」だった。
 - ルール: 棚卸しは構文の一覧（thread / executor / latch / lock / volatile / sleep / `supplyAsync`）を機械的に走査し、さらに「待つ」「順番を持つ」「状態を守る」「時間を測る」の 4 つの役割で読み直す。置き換えの形は、状態を守るなら 1 つの POJO を actor にして mailbox を使い、順番なら key ごとの actor にし、待ちなら `ask().join()` かその場の `allOf().join()` にする。
+
+
+## 試験の合図に子プロセスを使わない（2026-12）
+
+- 事象: 一回きりの合図（Hold）を `sleep` の子プロセスと `onExit()` で作った。chat-01 から「子プロセスは合図の道具ではなく、本物に似た偽物になる」と是正された。
+- ルール: 待ちの合図は、アクターのメッセージで完了する future（アクターの状態として持ち、`tell(f -> f.complete(null))` で開ける）にする。時間の待ちは、Scheduler が自分宛てに送るメッセージ（`Ticks`、`Waits`）。待つ側が `get()` する。
+
+## コールバックから future への橋は、コールバックを持つライブラリに置く（2026-12）
+
+- 事象: 利用側の `BrokerCalls` に橋を残して「blocked」とした。橋の置き場所が違った。
+- ルール: 自前のライブラリ（gpu-broker-client）が callback API しか持たないなら、ライブラリ側に継続形（future を返す API）を足す。既存 API は残し、版番号は人が決める。

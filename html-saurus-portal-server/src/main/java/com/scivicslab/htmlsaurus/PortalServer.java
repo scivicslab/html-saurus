@@ -451,19 +451,10 @@ public class PortalServer implements PortalReads {
         server.setExecutor(new RequestActors(searcherSystem));
         server.start();
         // The registry forgets a job an hour after it ended; its PDF is deleted with it.
-        var sweeper = ExportWorkDirectoryLedger.sweepEvery(exportWorkDirectories, this::registryStillKnows,
+        ExportWorkDirectoryLedger.sweepEvery(exportWorkDirectories, this::registryStillKnows,
                 10, java.util.concurrent.TimeUnit.MINUTES);
-        var announcing = openNode()
-                ? WorkspaceAnnouncer.start(searcherSystem, System.getenv(WorkspaceAnnouncer.ENV), port)
-                : java.util.Optional.<com.scivicslab.pojoactor.core.scheduler.Scheduler>empty();
-        // close, not terminate: it also stops the node's receiver.
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            sweeper.close();
-            announcing.ifPresent(com.scivicslab.pojoactor.core.scheduler.Scheduler::close);
-            translationCache.close();
-            joinCache.close();
-            searcherSystem.close();
-        }));
+        if (openNode()) WorkspaceAnnouncer.start(searcherSystem, System.getenv(WorkspaceAnnouncer.ENV), port);
+        // No shutdown hook: a hook is a thread of our own, and everything it closed is memory that ends with the process.
         System.out.println("Portal at http://localhost:" + server.getAddress().getPort());
         System.out.println("Press Ctrl+C to stop.");
         return server;

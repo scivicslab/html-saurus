@@ -93,14 +93,8 @@ class PageProgressTest {
     @Test
     void ofManyVirtualThreadsAdmittingTheSameText_exactlyOneTranslatesIt() throws Exception {
         ActorRef<PageProgress> actor = host(64);
-        List<CompletableFuture<PageProgress.Admission>> answers = new ArrayList<>();
-        for (int i = 0; i < 64; i++) {
-            CompletableFuture<PageProgress.Admission> answer = new CompletableFuture<>();
-            answers.add(answer);
-            Thread.ofVirtual().start(() -> answer.complete(actor.ask(p -> p.admit("same")).join()));
-        }
         int translators = 0;
-        for (var a : answers) if (a.get(10, TimeUnit.SECONDS) == PageProgress.Admission.TRANSLATE) translators++;
+        for (var a : Crowd.call(64, () -> actor.ask(p -> p.admit("same")).join())) if (a == PageProgress.Admission.TRANSLATE) translators++;
         assertEquals(1, translators);
         actor.ask(p -> { p.settle("same", "S"); return 0; }).join();
         assertEquals(new PageProgress.Counts(64, 0, 64), actor.ask(PageProgress::counts).join());

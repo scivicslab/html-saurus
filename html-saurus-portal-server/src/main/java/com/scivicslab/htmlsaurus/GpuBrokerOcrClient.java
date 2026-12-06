@@ -86,7 +86,7 @@ class GpuBrokerOcrClient implements OcrClient {
                              MultipartRequest req) throws IOException {
         JobResult result;
         try {
-            result = BrokerCalls.submit(client, queueName, req.body(), req.contentType(), Priority.BACKGROUND)
+            result = client.submitForResult(queueName, req.body(), req.contentType(), Priority.BACKGROUND)
                     .orTimeout(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS).join();
         } catch (CompletionException e) {
             if (e.getCause() instanceof TimeoutException) {

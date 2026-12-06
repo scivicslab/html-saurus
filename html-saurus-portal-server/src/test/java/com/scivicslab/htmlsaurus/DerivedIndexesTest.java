@@ -88,14 +88,7 @@ class DerivedIndexesTest {
     @Test
     void ofManyVirtualThreadsInstallingTheSameGeneration_allAreAcceptedUntilAnInvalidation() throws Exception {
         long generation = actor.ask(DerivedIndexes::prerequisiteOfGeneration).join();
-        List<CompletableFuture<Boolean>> answers = new ArrayList<>();
-        for (int i = 0; i < 64; i++) {
-            CompletableFuture<Boolean> answer = new CompletableFuture<>();
-            answers.add(answer);
-            Thread.ofVirtual().start(() ->
-                    answer.complete(actor.ask(d -> d.installPrerequisiteOf(BUILT, generation)).join()));
-        }
-        for (CompletableFuture<Boolean> a : answers) assertTrue(a.get(10, TimeUnit.SECONDS));
+        for (boolean a : Crowd.call(64, () -> actor.ask(d -> d.installPrerequisiteOf(BUILT, generation)).join())) assertTrue(a);
         actor.tell(DerivedIndexes::invalidatePrerequisiteOf);
         assertFalse(actor.ask(d -> d.installPrerequisiteOf(BUILT, generation)).join());
     }

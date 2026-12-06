@@ -16,7 +16,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -66,13 +65,27 @@ class ConcurrentRequestsTest {
     void aRequestThatBlocks_doesNotHoldUpTheNextRequest() throws Exception {
         // Three slow requests, so that whichever executor the server has, one of them is in a handler when the next
         // request arrives; the half second lets them be accepted first.
+        // Each slow request is made by an actor of its own, whose turn waits on the answer.
+        com.scivicslab.pojoactor.core.ActorSystem callers = new com.scivicslab.pojoactor.core.ActorSystem("callers", 2);
+        try {
+            slowRequestsDoNotHoldUp(callers);
+        } finally {
+            callers.terminate();
+        }
+    }
+
+    private void slowRequestsDoNotHoldUp(com.scivicslab.pojoactor.core.ActorSystem callers) throws Exception {
         List<CompletableFuture<HttpResponse<String>>> slow = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
-            slow.add(client.sendAsync(HttpRequest.newBuilder(uri("/slow.bin")).GET().build(),
-                    HttpResponse.BodyHandlers.ofString()));
+            slow.add(callers.actorOf("slow-" + i, new Object()).ask(o -> {
+                try {
+                    return client.send(HttpRequest.newBuilder(uri("/slow.bin")).GET().build(), HttpResponse.BodyHandlers.ofString());
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }));
         }
-        CompletableFuture.runAsync(() -> { },
-                CompletableFuture.delayedExecutor(500, TimeUnit.MILLISECONDS, Runnable::run)).join();
+        Waits.pause(500);
         HttpResponse<String> fast = client.send(
                 HttpRequest.newBuilder(uri("/a/")).timeout(Duration.ofSeconds(5)).GET().build(),
                 HttpResponse.BodyHandlers.ofString());

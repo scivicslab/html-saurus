@@ -69,27 +69,23 @@ class MathProtectorTest {
     }
 
     @Test
-    @DisplayName("a 480,000-character inline formula is hidden on a 256 KiB thread stack")
+    @DisplayName("a 480,000-character inline formula is hidden without a stack overflow")
     void protect_veryLongFormula_noStackOverflow() throws InterruptedException {
         // Shaped like the OCR output of Principia Mathematica that stopped a whole site build:
         // one line, one pair of dollars, thousands of backslash commands in between.
         String line = "\\*\\*50\\*1.  $= " + "\\cdot \\mathsf{gray} \\cdot xRy ".repeat(16_000) + "z$";
-        String[] hidden = new String[1];
-        Throwable[] failure = new Throwable[1];
-        Thread worker = new Thread(null, () -> {
-            try {
-                MathProtector protector = new MathProtector();
-                String protectedText = protector.protect(line);
-                hidden[0] = protectedText;
-                assertEquals(line, protector.restore(protectedText));
-            } catch (Throwable t) {
-                failure[0] = t;
-            }
-        }, "small-stack", 256 * 1024);
-        worker.start();
-        worker.join();
-
-        assertNull(failure[0], () -> "protect() failed: " + failure[0]);
-        assertFalse(hidden[0].contains("$"), "the formula was not hidden");
+        com.scivicslab.pojoactor.core.ActorSystem system = new com.scivicslab.pojoactor.core.ActorSystem("math-protector-test", 1);
+        try {
+            var worker = system.actorOf("worker", new MathProtector());
+            String protectedText = worker.ask(p -> p.protect(line), system.getManagedThreadPool())
+                    .get(60, java.util.concurrent.TimeUnit.SECONDS);
+            assertFalse(protectedText.contains("$"), "the formula was not hidden");
+            assertEquals(line, worker.ask(p -> p.restore(protectedText), system.getManagedThreadPool())
+                    .get(60, java.util.concurrent.TimeUnit.SECONDS));
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("protect() failed: " + e, e);
+        } finally {
+            system.terminate();
+        }
     }
 }

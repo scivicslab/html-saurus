@@ -60,10 +60,8 @@ class BatchJobListTest {
 
             // The build of one small project finishes in well under this.
             String jobs = "";
-            for (int i = 0; i < 100 && !jobs.contains("\"label\":\"proj\""); i++) {
-                Thread.sleep(100);
-                jobs = request("GET", base + "/api/import/jobs");
-            }
+            Waits.untilTrue(100, 10_000, () -> request("GET", base + "/api/import/jobs").contains("\"label\":\"proj\""));
+            jobs = request("GET", base + "/api/import/jobs");
             assertTrue(jobs.contains("\"label\":\"proj\""),
                     "the Batch Job list must hold the build: " + jobs);
             assertTrue(jobs.contains("\"kind\":\"build\""),
@@ -91,10 +89,8 @@ class BatchJobListTest {
             assertTrue(status.contains("\"project\":\"proj\""), status);
             assertTrue(status.contains("\"stage\":\"html\""), status);
             // The build writes under the temp directory; leaving while it runs makes the cleanup fail.
-            for (int i = 0; i < 100 && status.contains("\"state\":\"running\""); i++) {
-                Thread.sleep(100);
-                status = request("GET", base + "/api/build-status?jobId=" + id);
-            }
+            Waits.untilTrue(100, 10_000, () -> !request("GET", base + "/api/build-status?jobId=" + id).contains("\"state\":\"running\""));
+            status = request("GET", base + "/api/build-status?jobId=" + id);
             assertFalse(status.contains("\"state\":\"running\""), "the build should have finished: " + status);
         } finally {
             http.stop(0);

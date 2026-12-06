@@ -42,12 +42,12 @@ class ExportJobLifecycleTest {
 
     private long childPid() throws Exception {
         Path file = tempDir.resolve("child.pid");
-        for (int i = 0; i < 200 && !(Files.isRegularFile(file) && Files.size(file) > 0); i++) Thread.sleep(50);
+        Waits.untilTrue(50, 10_000, () -> Files.isRegularFile(file) && Files.size(file) > 0);
         return Long.parseLong(Files.readString(file).strip());
     }
 
-    private static boolean isGone(long pid) throws InterruptedException {
-        for (int i = 0; i < 200; i++) {
+    private static boolean isGone(long pid) {
+        return Waits.untilTrue(50, 10_000, () -> {
             Optional<ProcessHandle> handle = ProcessHandle.of(pid);
             boolean zombie = false;
             try {
@@ -56,10 +56,8 @@ class ExportJobLifecycleTest {
             } catch (IOException | RuntimeException e) {
                 zombie = false;
             }
-            if (handle.isEmpty() || !handle.get().isAlive() || zombie) return true;
-            Thread.sleep(50);
-        }
-        return false;
+            return handle.isEmpty() || !handle.get().isAlive() || zombie;
+        });
     }
 
     @Test
@@ -159,27 +157,27 @@ class ExportJobLifecycleTest {
         portal = new ExportPortalTestSupport(tempDir);
         String base = portal.startPortal();
         portal.useChrome(portal.script("silent-chrome.sh", "exit 0\n"));
-        java.util.concurrent.CountDownLatch rebuilding = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.CountDownLatch finish = new java.util.concurrent.CountDownLatch(1);
+        Hold rebuilding = new Hold();
+        Hold finish = new Hold();
         // A rebuild that takes as long as the test wants, in the place of the builder.
         portal.portalServer.replaceExportHtmlBuild(project -> () -> {
-            rebuilding.countDown();
+            rebuilding.open();
             finish.await();
             return true;
         });
         try {
             String jobId = ExportPortalTestSupport.jobIdOf(portal.post(base + "/api/export/pdf/start", "{\"project\":\"proj\",\"dir\":\"A\"}").body());
-            assertTrue(rebuilding.await(10, java.util.concurrent.TimeUnit.SECONDS), "the rebuild did not start");
+            assertTrue(rebuilding.await(), "the rebuild did not start");
             assertEquals(PdfExportJob.PHASE_BUILDING_THE_HTML, portal.phaseOf(base, jobId));
 
             HttpResponse<String> answer = portal.post(base + "/api/import/stop", "{\"jobId\":\"" + jobId + "\"}");
 
             assertEquals(409, answer.statusCode(), answer.body());
             assertTrue(answer.body().contains("rebuilding"), answer.body());
-            Thread.sleep(300);
+            Waits.pause(300);
             assertEquals("running", portal.stateOf(base, jobId), "the refused Stop ended the job");
         } finally {
-            finish.countDown();
+            finish.open();
         }
     }
 }

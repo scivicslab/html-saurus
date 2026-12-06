@@ -1,5 +1,8 @@
 package com.scivicslab.htmlsaurus;
 
+import com.scivicslab.pojoactor.core.ActorSystem;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -10,11 +13,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -37,13 +36,22 @@ class BuildSwapTest {
         Files.writeString(dir.resolve(name), text);
     }
 
-    private static boolean await(CountDownLatch latch) {
-        try {
-            return latch.await(30, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
+    private ActorSystem system;
+
+    @BeforeEach
+    void open() {
+        system = new ActorSystem("build-swap-test", 4);
+    }
+
+    @AfterEach
+    void close() {
+        system.terminate();
+    }
+
+    /** A build asked for as one actor's work on the managed pool. */
+    private CompletableFuture<Boolean> build(Path out, BuildStages.SiteWriter writer) {
+        return system.actorOf("build-" + System.nanoTime(), new Object())
+                .ask(o -> BuildStages.buildSerially(out, writer), system.getManagedThreadPool());
     }
 
     @Test
@@ -51,26 +59,24 @@ class BuildSwapTest {
     void oldPagesReadableWhileBuilding() throws Exception {
         Path out = tmp.resolve("static-html");
         write(out, "old.html", "old");
-        CountDownLatch writing = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+        Hold writing = new Hold();
+        Hold release = new Hold();
         try {
-            CompletableFuture<Boolean> build = CompletableFuture.supplyAsync(() -> BuildStages.buildSerially(out, dir -> {
+            CompletableFuture<Boolean> build = build(out, dir -> {
                 write(dir, "new.html", "new");
-                writing.countDown();
-                assertTrue(await(release));
+                writing.open();
+                assertTrue(release.await());
                 return true;
-            }), pool);
-            assertTrue(await(writing), "the writer never started");
+            });
+            assertTrue(writing.await(), "the writer never started");
 
             assertEquals("old", Files.readString(out.resolve("old.html")), "the served site must not change during the build");
             assertFalse(Files.exists(out.resolve("new.html")), "half a new site must not be served");
 
-            release.countDown();
+            release.open();
             assertTrue(build.get(30, TimeUnit.SECONDS));
         } finally {
-            release.countDown();
-            pool.shutdown();
+            release.open();
         }
         assertEquals("new", Files.readString(out.resolve("new.html")));
         assertFalse(Files.exists(out.resolve("old.html")), "the old site is gone once the new one is in place");
@@ -107,34 +113,31 @@ class BuildSwapTest {
     @DisplayName("two builds of one site asked for at once run one after the other, and both succeed")
     void twoBuildsOfOneSiteNeverOverlap() throws Exception {
         Path out = tmp.resolve("static-html");
-        AtomicInteger running = new AtomicInteger();
-        AtomicInteger mostAtOnce = new AtomicInteger();
-        CountDownLatch firstIn = new CountDownLatch(1);
-        CountDownLatch releaseFirst = new CountDownLatch(1);
+        // How many writers are inside at once is kept by an actor, so that no counter is shared between threads.
+        var meter = system.actorOf("meter", new Meter());
+        Hold firstIn = new Hold();
+        Hold releaseFirst = new Hold();
         BuildStages.SiteWriter writer = dir -> {
-            int now = running.incrementAndGet();
-            mostAtOnce.accumulateAndGet(now, Math::max);
-            firstIn.countDown();
-            await(releaseFirst);
+            meter.tell(Meter::enter).join();
+            firstIn.open();
+            releaseFirst.await();
             write(dir, "page.html", "built");
-            running.decrementAndGet();
+            meter.tell(Meter::leave).join();
             return true;
         };
-        ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
         try {
-            CompletableFuture<Boolean> first = CompletableFuture.supplyAsync(() -> BuildStages.buildSerially(out, writer), pool);
-            assertTrue(await(firstIn));
-            CompletableFuture<Boolean> second = CompletableFuture.supplyAsync(() -> BuildStages.buildSerially(out, writer), pool);
-            Thread.sleep(300);   // long enough for the second to have started, were it not made to wait
-            assertEquals(1, mostAtOnce.get(), "the second build started while the first was still writing");
-            releaseFirst.countDown();
+            CompletableFuture<Boolean> first = build(out, writer);
+            assertTrue(firstIn.await());
+            CompletableFuture<Boolean> second = build(out, writer);
+            Waits.pause(300);   // long enough for the second to have started, were it not made to wait
+            assertEquals(1, (int) meter.ask(Meter::most).join(), "the second build started while the first was still writing");
+            releaseFirst.open();
             assertTrue(first.get(30, TimeUnit.SECONDS));
             assertTrue(second.get(30, TimeUnit.SECONDS));
         } finally {
-            releaseFirst.countDown();
-            pool.shutdown();
+            releaseFirst.open();
         }
-        assertEquals(1, mostAtOnce.get());
+        assertEquals(1, (int) meter.ask(Meter::most).join());
         assertEquals("built", Files.readString(out.resolve("page.html")));
     }
 
@@ -145,22 +148,24 @@ class BuildSwapTest {
         Path b = tmp.resolve("b/static-html");
         Files.createDirectories(a.getParent());
         Files.createDirectories(b.getParent());
-        CountDownLatch bothIn = new CountDownLatch(2);
-        BuildStages.SiteWriter writer = dir -> {
-            bothIn.countDown();
-            assertTrue(await(bothIn), "the other site's build never started: the sites are waiting for each other");
+        Hold aIn = new Hold();
+        Hold bIn = new Hold();
+        BuildStages.SiteWriter writerA = dir -> {
+            aIn.open();
+            assertTrue(bIn.await(), "the other site's build never started: the sites are waiting for each other");
             write(dir, "p.html", "p");
             return true;
         };
-        ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
-        try {
-            CompletableFuture<Boolean> fa = CompletableFuture.supplyAsync(() -> BuildStages.buildSerially(a, writer), pool);
-            CompletableFuture<Boolean> fb = CompletableFuture.supplyAsync(() -> BuildStages.buildSerially(b, writer), pool);
-            assertTrue(fa.get(30, TimeUnit.SECONDS));
-            assertTrue(fb.get(30, TimeUnit.SECONDS));
-        } finally {
-            pool.shutdown();
-        }
+        BuildStages.SiteWriter writerB = dir -> {
+            bIn.open();
+            assertTrue(aIn.await(), "the other site's build never started: the sites are waiting for each other");
+            write(dir, "p.html", "p");
+            return true;
+        };
+        CompletableFuture<Boolean> fa = build(a, writerA);
+        CompletableFuture<Boolean> fb = build(b, writerB);
+        assertTrue(fa.get(30, TimeUnit.SECONDS));
+        assertTrue(fb.get(30, TimeUnit.SECONDS));
     }
 
     @Test
@@ -249,30 +254,28 @@ class BuildSwapTest {
         Path repo = tmp.resolve("repo");
         Files.createDirectories(repo);
         Process init = new ProcessBuilder("git", "init", "-q", repo.toString()).redirectErrorStream(true).start();
-        org.junit.jupiter.api.Assumptions.assumeTrue(init.waitFor() == 0, "git is not available");
+        org.junit.jupiter.api.Assumptions.assumeTrue(init.onExit().get(60, TimeUnit.SECONDS).exitValue() == 0, "git is not available");
         Path out = repo.resolve("static-html");
         write(repo, ".gitignore", "static-html/\n");
-        CountDownLatch writing = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+        Hold writing = new Hold();
+        Hold release = new Hold();
         try {
-            CompletableFuture<Boolean> build = CompletableFuture.supplyAsync(() -> BuildStages.buildSerially(out, dir -> {
+            CompletableFuture<Boolean> build = build(out, dir -> {
                 write(dir, "page.html", "p");
-                writing.countDown();
-                assertTrue(await(release));
+                writing.open();
+                assertTrue(release.await());
                 return true;
-            }), pool);
-            assertTrue(await(writing));
+            });
+            assertTrue(writing.await());
             Process st = new ProcessBuilder("git", "-C", repo.toString(), "status", "--porcelain", "-uall")
                     .redirectErrorStream(true).start();
             String listed = new String(st.getInputStream().readAllBytes());
-            st.waitFor();
+            st.onExit().get(60, TimeUnit.SECONDS);
             assertFalse(listed.contains("static-html.building"), "git lists the staging directory:\n" + listed);
-            release.countDown();
+            release.open();
             assertTrue(build.get(30, TimeUnit.SECONDS));
         } finally {
-            release.countDown();
-            pool.shutdown();
+            release.open();
         }
     }
 }

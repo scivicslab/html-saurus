@@ -270,7 +270,7 @@ public class TranslationClient {
     CompletableFuture<String> translateViaBroker(GpuBrokerClient broker, String text, String targetLang) {
         String model = currentModel();
         byte[] body = buildRequestJson(text, targetLang, model).getBytes(StandardCharsets.UTF_8);
-        return BrokerCalls.submit(broker, queueNameFor(model), body, "application/json", Priority.FOREGROUND)
+        return broker.submitForResult(queueNameFor(model), body, "application/json", Priority.FOREGROUND)
                 .thenApply(result -> {
                     if (result.status() != JobResult.Status.DONE) {
                         throw new CompletionException(new IOException(
@@ -295,7 +295,7 @@ public class TranslationClient {
     CompletableFuture<String> chatViaBroker(GpuBrokerClient broker, String system, String user) {
         String model = currentModel();
         byte[] body = chatRequestJson(system, user, model, 0.0).getBytes(StandardCharsets.UTF_8);
-        return BrokerCalls.submit(broker, queueNameFor(model), body, "application/json", Priority.FOREGROUND)
+        return broker.submitForResult(queueNameFor(model), body, "application/json", Priority.FOREGROUND)
                 .thenApply(result -> {
                     if (result.status() != JobResult.Status.DONE) {
                         throw new CompletionException(new IOException("chat failed via gpu-broker: " + result.error()));

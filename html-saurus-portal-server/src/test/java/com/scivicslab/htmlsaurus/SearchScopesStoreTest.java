@@ -54,21 +54,15 @@ class SearchScopesStoreTest {
     @Test
     void manyVirtualThreadsAddingAtOnce_loseNoScope() throws Exception {
         var store = hosted();
-        List<CompletableFuture<Void>> done = new ArrayList<>();
-        for (int i = 0; i < 32; i++) {
+        Crowd.each(32, i -> {
             String name = "scope-" + i;
-            CompletableFuture<Void> f = new CompletableFuture<>();
-            done.add(f);
-            Thread.ofVirtual().start(() -> {
-                try {
-                    SearchScopesStore.call(store, s -> s.change(c -> c.add(name, "path_idx:\\/proj\\/" + name + "\\/*", BASE)));
-                    f.complete(null);
-                } catch (Exception e) {
-                    f.completeExceptionally(e);
-                }
-            });
-        }
-        for (var f : done) f.get(20, TimeUnit.SECONDS);
+            try {
+                SearchScopesStore.call(store, s -> s.change(c -> c.add(name, "path_idx:\\/proj\\/" + name + "\\/*", BASE)));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            return name;
+        });
         assertEquals(32, SearchScopesStore.call(store, SearchScopesStore::read).categories().size(),
                 "each change saw the previous one's result");
     }

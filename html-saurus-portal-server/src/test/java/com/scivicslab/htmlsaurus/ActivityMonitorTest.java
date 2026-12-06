@@ -91,15 +91,8 @@ class ActivityMonitorTest {
 
     @Test
     void ofManyVirtualThreadsAskingAtOnce_exactlyOneClaimsTheTranslationCall() throws Exception {
-        List<CompletableFuture<Boolean>> answers = new ArrayList<>();
-        for (int i = 0; i < 64; i++) {
-            CompletableFuture<Boolean> answer = new CompletableFuture<>();
-            answers.add(answer);
-            Thread.ofVirtual().start(() ->
-                    answer.complete(actor.ask(m -> m.claimTranslation(5_000, 60_000)).join()));
-        }
         int winners = 0;
-        for (CompletableFuture<Boolean> a : answers) if (a.get(10, TimeUnit.SECONDS)) winners++;
+        for (boolean a : Crowd.call(64, () -> actor.ask(m -> m.claimTranslation(5_000, 60_000)).join())) if (a) winners++;
         assertEquals(1, winners);
     }
 

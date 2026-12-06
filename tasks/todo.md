@@ -465,5 +465,18 @@ Scheduler). The only future allowed is the one tell/ask returns, composed or joi
 - [ ] Full `mvn` build and tests on W206 (no `-DskipTests`, `rm -rf target` first)
 - [ ] Commit on the branch; no push; do not restart the live apps on 28001/28009
 
-Residual boundaries to report: `BrokerCalls` (gpu-broker-client has a callback API only), the `HostWorker` pause (POJO-actor has
-no delay future), the two JVM shutdown hooks, and test scaffolding.
+(Superseded by the review below: `BrokerCalls` moved into gpu-broker-client, the pause is a `Ticks` message, the hooks are gone.)
+
+---
+
+# Remove handmade async (branch `remove-handmade-async`, t1360 / t1411)
+
+- [x] `BrokerCalls` deleted: `GpuBrokerClient.submitForResult` (gpu-broker-client, same branch name, version unchanged) returns the future; the old callback `submit` is kept
+- [x] gpu-broker-client: tracker-owned result futures and drain future; no `volatile`, no poll sleep
+- [x] `HostWorker` pause: `Ticks.pause` (Scheduler message completes a future an actor holds)
+- [x] Shutdown hooks of `SearchServer` and `PortalServer` removed
+- [x] Tests: `Hold` is a future completed by an actor message (never a child process); `Waits` (`pause`, `later`, `until`) for time; `Crowd` for many callers; `Meter` actor for counts
+- [x] Exact-pattern scan over `src/main` and `src/test`: one hit left, `GpuBrokerHttp` `sendAsync` (the JDK client's own future, joined on the spot with a deadline)
+- [ ] W206: `mvn test` of both repos (see the report)
+
+Known consequences: a request in flight at SIGTERM loses its access-log line (no hook); `MathProtectorTest` no longer pins a 256 KiB stack (it runs on the managed pool).

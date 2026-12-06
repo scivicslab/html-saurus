@@ -109,11 +109,8 @@ public class SearchServer {
 
         server.setExecutor(requests);
         server.start();
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            requests.drain();   // a request in flight still gets its line in the access log
-            if (accessLog != null) accessLog.close();
-            searcherSystem.terminate();
-        }));
+        // No shutdown hook: a hook is a thread of our own. Nothing is buffered (each log line is written when it is made),
+        // so a process that ends takes nothing with it but the line of a request still in flight.
         System.out.println("Serving at http://localhost:" + server.getAddress().getPort());
         System.out.println("Press Ctrl+C to stop.");
         return server;

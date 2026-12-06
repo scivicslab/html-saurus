@@ -66,11 +66,12 @@ public final class ExternalLinkChecker {
             urlsByHost.computeIfAbsent(hostOf(url), h -> new ArrayList<>()).add(url);
         }
         ActorSystem system = new ActorSystem("external-links");
+        Ticks ticks = new Ticks(system);
         try {
             List<CompletableFuture<Result>> pending = new ArrayList<>();
             int n = 0;
             for (Map.Entry<String, List<String>> host : urlsByHost.entrySet()) {
-                ActorRef<HostWorker> worker = system.actorOf("host-" + (n++), new HostWorker(probe, intervalMs));
+                ActorRef<HostWorker> worker = system.actorOf("host-" + (n++), new HostWorker(probe, intervalMs, ticks));
                 for (String url : host.getValue()) {
                     pending.add(worker.ask(w -> w.check(url))
                             .thenApply(outcome -> new Result(url, pagesByUrl.get(url), outcome)));
@@ -81,6 +82,7 @@ public final class ExternalLinkChecker {
             results.sort(Comparator.comparing(Result::url));
             return results;
         } finally {
+            ticks.close();
             system.terminate();
         }
     }

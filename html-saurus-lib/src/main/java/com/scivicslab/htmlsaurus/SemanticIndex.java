@@ -21,8 +21,8 @@ import java.util.logging.Logger;
  *
  * <p>Neighbour computation needs all documents' vectors together (a document's
  * nearest neighbour may live in another project), but it is cheap — cosine only,
- * no embedding calls — so it runs in memory at startup (spread over a pool of
- * real threads, one range of documents per task) rather than from a persisted, easily-stale global file.
+ * no embedding calls — so it runs in memory at startup (one actor per range of
+ * documents, run on the managed thread pool of an {@code ActorSystem}) rather than from a persisted, easily-stale global file.
  *
  * <p>Documents keep their project-relative {@code path}; each server turns a
  * {@code (projectName, path)} pair into the URL it actually serves via the

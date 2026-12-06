@@ -1,13 +1,12 @@
 package com.scivicslab.htmlsaurus;
 
+import com.scivicslab.pojoactor.core.ActorRef;
 import com.scivicslab.pojoactor.core.ActorSystem;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,40 +29,45 @@ class RequestActorsTest {
 
     @Test
     void aRequestRunsOnAVirtualThreadThatIsNotTheCallers() throws Exception {
-        CompletableFuture<Thread> ran = new CompletableFuture<>();
-        executor.execute(() -> ran.complete(Thread.currentThread()));
-        Thread t = ran.get(10, TimeUnit.SECONDS);
+        // The thread is written into an actor, and the end of the request is a Hold: no future of ours is completed by another thread.
+        ActorRef<java.util.List<Thread>> box = system.actorOf("box", new java.util.ArrayList<Thread>());
+        Hold ran = new Hold();
+        executor.execute(() -> {
+            Thread self = Thread.currentThread();
+            box.tell(b -> b.add(self)).join();
+            ran.open();
+        });
+        assertTrue(ran.await());
+        Thread t = box.ask(b -> b.get(0)).join();
         assertNotSame(Thread.currentThread(), t);
         assertTrue(t.isVirtual());
     }
 
     @Test
     void aRequestThatWaits_doesNotHoldUpAnother() throws Exception {
-        CompletableFuture<String> release = new CompletableFuture<>();
-        CompletableFuture<String> first = new CompletableFuture<>();
-        CompletableFuture<String> second = new CompletableFuture<>();
+        Hold release = new Hold();
+        Hold firstEnded = new Hold();
+        Hold secondEnded = new Hold();
         // The first request can end only after the second has run, so it ends only if they run side by side.
-        executor.execute(() -> first.complete(release.join()));
         executor.execute(() -> {
-            release.complete("second ran");
-            second.complete("done");
+            assertTrue(release.await());
+            firstEnded.open();
         });
-        assertEquals("second ran", first.get(10, TimeUnit.SECONDS));
-        assertEquals("done", second.get(10, TimeUnit.SECONDS));
+        executor.execute(() -> {
+            release.open();
+            secondEnded.open();
+        });
+        assertTrue(firstEnded.await());
+        assertTrue(secondEnded.await());
     }
 
     @Test
-    void theActorOfAFinishedRequestIsRemoved_alsoWhenTheRequestFailed() throws Exception {
-        CompletableFuture<Void> ended = new CompletableFuture<>();
-        executor.execute(() -> ended.complete(null));
+    void theActorOfAFinishedRequestIsRemoved_alsoWhenTheRequestFailed() {
+        executor.execute(() -> { });
         executor.execute(() -> { throw new IllegalStateException("handler failed"); });
-        ended.get(10, TimeUnit.SECONDS);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!system.listActorNames().isEmpty() && System.nanoTime() < deadline) {
-            CompletableFuture.runAsync(() -> { },
-                    CompletableFuture.delayedExecutor(10, TimeUnit.MILLISECONDS, Runnable::run)).join();
-        }
-        assertEquals(java.util.List.of(), system.listActorNames());
+        executor.drain();   // the requests accepted so far have ended
+        executor.drain();   // and the removal that follows each end has run
+        assertEquals(java.util.List.of(), system.listActorNames().stream().filter(n -> n.startsWith("request-")).toList());
     }
 
     @Test

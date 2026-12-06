@@ -43,10 +43,7 @@ class PageTranslationJobTest {
 
     private Job<ImportOutcome> run(PageTranslationJob work) throws Exception {
         Job<ImportOutcome> job = registry.submit("translate", "page", work::run, System.currentTimeMillis());
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (!job.isTerminal() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
+        Waits.untilTrue(20, 10_000, job::isTerminal);
         assertTrue(job.isTerminal(), "job did not finish");
         return job;
     }
@@ -128,13 +125,10 @@ class PageTranslationJobTest {
         PageTranslationJob work = job(List.of(block("slow")), cache, (text, lang) -> slow);
         Job<ImportOutcome> job = registry.submit("translate", "page", work::run, System.currentTimeMillis());
 
-        Thread.sleep(300);
+        Waits.pause(300);
         assertFalse(job.isTerminal(), "the job must wait for the broker's answer");
         slow.complete("done now");
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (!job.isTerminal() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
+        Waits.untilTrue(20, 10_000, job::isTerminal);
 
         assertEquals(Job.State.DONE, job.state());
         assertEquals("done now", cached(cache, "slow"));
@@ -147,12 +141,9 @@ class PageTranslationJobTest {
             (text, lang) -> new CompletableFuture<>());
         Job<ImportOutcome> job = registry.submit("translate", "page", work::run, System.currentTimeMillis());
 
-        Thread.sleep(200);
+        Waits.pause(200);
         registry.stop(job.id());
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (!job.isTerminal() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
+        Waits.untilTrue(20, 10_000, job::isTerminal);
 
         assertEquals(Job.State.CANCELLED, job.state());
         assertNull(cached(cache, "never"));

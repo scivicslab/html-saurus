@@ -139,14 +139,20 @@ class AccessLogWriterTest {
         Path file = dir.resolve("access.log");
         try (AccessLog log = new AccessLog(new AccessLogWriter(file, System::nanoTime), TrustedProxies.NONE, false,
                 java.time.Clock.systemDefaultZone())) {
-            List<Thread> threads = new java.util.ArrayList<>();
-            for (int t = 0; t < 8; t++) {
-                int n = t;
-                threads.add(Thread.ofVirtual().start(() -> {
-                    for (int i = 0; i < 200; i++) log.record("line-" + n + "-" + i + "-" + "x".repeat(300));
-                }));
+            com.scivicslab.pojoactor.core.ActorSystem callers = new com.scivicslab.pojoactor.core.ActorSystem("callers", 2);
+            try {
+                List<java.util.concurrent.CompletableFuture<Void>> done = new java.util.ArrayList<>();
+                for (int t = 0; t < 8; t++) {
+                    int n = t;
+                    done.add(callers.actorOf("caller-" + n, new Object()).ask(o -> {
+                        for (int i = 0; i < 200; i++) log.record("line-" + n + "-" + i + "-" + "x".repeat(300));
+                        return (Void) null;
+                    }));
+                }
+                java.util.concurrent.CompletableFuture.allOf(done.toArray(new java.util.concurrent.CompletableFuture[0])).get(60, java.util.concurrent.TimeUnit.SECONDS);
+            } finally {
+                callers.terminate();
             }
-            for (Thread t : threads) t.join();
         }
         List<String> lines = Files.readAllLines(file);
         assertEquals(1600, lines.size());

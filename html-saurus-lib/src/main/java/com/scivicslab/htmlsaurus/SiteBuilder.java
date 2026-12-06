@@ -390,8 +390,7 @@ public class SiteBuilder {
     }
 
     /** One Markdown file's conversion, run as its own actor so {@link #build}'s fan-out is bounded
-     *  by the {@code ActorSystem}'s {@link #buildThreads}-sized pool instead of a raw {@code parallelStream()}
-     *  riding the JVM-wide shared {@code ForkJoinPool.commonPool()} -- see {@code BuildParallelization_260822_oo01}. */
+     *  by the {@code ActorSystem}'s {@link #buildThreads}-sized pool instead of the JVM-wide shared pool -- see {@code BuildParallelization_260822_oo01}. */
     private static final class PageConverter {
         private final SiteBuilder builder;
         private final Path mdFile;
