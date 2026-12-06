@@ -18,16 +18,25 @@ import java.util.concurrent.RejectedExecutionException;
  */
 public final class RequestActors implements Executor {
 
-    /** One request: the runnable the server hands over. */
+    /** One request: the runnable the server hands over, and the actor that ends with it. */
     private static final class Request {
         private final Runnable work;
+        private final ActorSystem system;
+        private final String name;
 
-        Request(Runnable work) {
+        Request(Runnable work, ActorSystem system, String name) {
             this.work = work;
+            this.system = system;
+            this.name = name;
         }
 
+        /** Runs the request, then removes its own actor: the end of the request is the end of this message. */
         void run() {
-            work.run();
+            try {
+                work.run();
+            } finally {
+                system.removeActor(name);
+            }
         }
     }
 
@@ -65,10 +74,10 @@ public final class RequestActors implements Executor {
         String name = PREFIX + UUID.randomUUID();
         ActorRef<Request> request;
         try {
-            request = system.actorOf(name, new Request(command));
+            request = system.actorOf(name, new Request(command, system, name));
         } catch (RuntimeException e) {
             throw new RejectedExecutionException("the request could not be given to an actor", e);
         }
-        request.tell(Request::run).whenComplete((done, failure) -> system.removeActor(name));
+        request.tell(Request::run);
     }
 }

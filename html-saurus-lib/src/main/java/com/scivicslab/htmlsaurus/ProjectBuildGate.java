@@ -2,14 +2,15 @@ package com.scivicslab.htmlsaurus;
 
 import com.scivicslab.pojoactor.core.ActorRef;
 import com.scivicslab.pojoactor.core.ActorSystem;
-import com.scivicslab.pojoactor.core.ManagedThreadPool;
 
 /**
  * Lets one piece of long work at a time run for a key: an export's rebuild of one project's HTML, or a scan of the works
  * directory.
  *
  * <p>Every key has its own actor, a {@link Lane}, and the actor's mailbox is the queue: work sent to a lane runs in the
- * order it was sent, one at a time, on the system's managed thread pool. No ticket, no hand-completed future and no
+ * order it was sent, one at a time, on the lane actor's own virtual thread. The work waits on git, on files and on other
+ * actors, so it is not put on the managed thread pool, which is for computation: the parts of it that compute (the page
+ * conversions, the neighbour search) ask the pool themselves. No ticket, no hand-completed future and no
  * waiting on the gate itself: the only wait is the caller's {@code join()} on the future that {@code ask} returned.</p>
  *
  * <p>The gate is the one place that creates lanes ({@link #laneFor}); it does nothing else, and it runs none of the work.</p>
@@ -48,9 +49,6 @@ final class ProjectBuildGate {
         }
     }
 
-    /** A lane and the pool its work runs on. */
-    record Handle(ActorRef<Lane> lane, ManagedThreadPool pool) {}
-
     private final ActorSystem system;
 
     private ProjectBuildGate(ActorSystem system) {
@@ -58,13 +56,13 @@ final class ProjectBuildGate {
     }
 
     /** The lane of {@code key}, created by its first caller. */
-    Handle laneFor(String key) {
+    ActorRef<Lane> laneFor(String key) {
         String name = LANE_PREFIX + key;
         ActorRef<Lane> lane = system.getActor(name);
         if (lane == null) {
             lane = system.actorOf(name, new Lane());
         }
-        return new Handle(lane, system.getManagedThreadPool());
+        return lane;
     }
 
     /** Puts one gate into {@code system} as the actor named {@link #ACTOR}. */
@@ -87,9 +85,9 @@ final class ProjectBuildGate {
          * A checked exception the work throws is thrown here as it was.
          */
         <R> R run(Work<R> work) throws Exception {
-            Handle handle = gate.ask(g -> g.laneFor(key)).join();
+            ActorRef<Lane> lane = gate.ask(g -> g.laneFor(key)).join();
             try {
-                return handle.lane().ask(l -> l.run(work), handle.pool()).join();
+                return lane.ask(l -> l.run(work)).join();
             } catch (java.util.concurrent.CompletionException e) {
                 for (Throwable t = e; t != null; t = t.getCause()) {
                     if (t instanceof Failure f) throw (Exception) f.getCause();

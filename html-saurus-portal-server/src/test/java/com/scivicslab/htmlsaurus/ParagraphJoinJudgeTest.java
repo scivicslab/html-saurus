@@ -34,9 +34,9 @@ class ParagraphJoinJudgeTest {
     static final class StubLlm implements ParagraphJoinJudge.Asker {
         final List<String> asked = new ArrayList<>();
         @Override
-        public CompletableFuture<String> ask(String system, String user) {
+        public Pending<String> ask(String system, String user) {
             asked.add(user);
-            return CompletableFuture.completedFuture(user.contains("building on the one") ? "Yes." : "no");
+            return Pending.of(CompletableFuture.completedFuture(user.contains("building on the one") ? "Yes." : "no"));
         }
     }
 
@@ -102,7 +102,7 @@ class ParagraphJoinJudgeTest {
     @Test
     void whenTheBrokerIsDownNothingIsMerged_andNothingIsRemembered() {
         List<String> log = new ArrayList<>();
-        ParagraphJoinJudge.Asker down = (s, u) -> CompletableFuture.failedFuture(new IOException("connection refused"));
+        ParagraphJoinJudge.Asker down = (s, u) -> Pending.of(CompletableFuture.<String>failedFuture(new IOException("connection refused")));
         assertEquals(List.of(false, false), judge(down, log).judge(List.of(SCO, HEADING_LIKE)));
         assertTrue(log.stream().anyMatch(l -> l.contains("undecided") && l.contains("connection refused")), log.toString());
         StubLlm llm = new StubLlm();
@@ -113,7 +113,7 @@ class ParagraphJoinJudgeTest {
     @Test
     void anAnswerThatIsNeitherYesNorNoMergesNothing() {
         List<String> log = new ArrayList<>();
-        ParagraphJoinJudge.Asker vague = (s, u) -> CompletableFuture.completedFuture("It depends on the context.");
+        ParagraphJoinJudge.Asker vague = (s, u) -> Pending.of(CompletableFuture.completedFuture("It depends on the context."));
         assertEquals(List.of(false), judge(vague, log).judge(List.of(SCO)));
         assertTrue(log.stream().anyMatch(l -> l.contains("undecided")), log.toString());
     }

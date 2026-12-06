@@ -32,11 +32,11 @@ class ProjectBuildGateTest {
 
     @Test
     void laneFor_givesTheSameLaneToTheSameKey_andAnotherToAnotherKey() {
-        ProjectBuildGate.Handle a1 = actor.ask(g -> g.laneFor("a")).join();
-        ProjectBuildGate.Handle a2 = actor.ask(g -> g.laneFor("a")).join();
-        ProjectBuildGate.Handle b = actor.ask(g -> g.laneFor("b")).join();
-        assertSame(a1.lane(), a2.lane());
-        assertNotSame(a1.lane(), b.lane());
+        ActorRef<ProjectBuildGate.Lane> a1 = actor.ask(g -> g.laneFor("a")).join();
+        ActorRef<ProjectBuildGate.Lane> a2 = actor.ask(g -> g.laneFor("a")).join();
+        ActorRef<ProjectBuildGate.Lane> b = actor.ask(g -> g.laneFor("b")).join();
+        assertSame(a1, a2);
+        assertNotSame(a1, b);
     }
 
     @Test
@@ -86,13 +86,12 @@ class ProjectBuildGateTest {
 
     @Test
     void turnsOfOneKeyRunInTheOrderOfAsking() throws Exception {
-        ProjectBuildGate.Handle handle = actor.ask(g -> g.laneFor("ordered")).join();
+        ActorRef<ProjectBuildGate.Lane> lane = actor.ask(g -> g.laneFor("ordered")).join();
         List<Integer> order = new ArrayList<>();   // touched only by the lane: one turn at a time
         List<CompletableFuture<Void>> sent = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
             int n = i;
-            sent.add(handle.lane().ask(l -> l.<Void>run(() -> { order.add(n); return null; }), handle.pool())
-                    .thenApply(v -> (Void) null));
+            sent.add(lane.ask(l -> l.<Void>run(() -> { order.add(n); return null; })));
         }
         CompletableFuture.allOf(sent.toArray(new CompletableFuture[0])).join();
         List<Integer> expected = new ArrayList<>();
@@ -102,18 +101,18 @@ class ProjectBuildGateTest {
 
     @Test
     void keysDoNotWaitForEachOther() throws Exception {
-        ProjectBuildGate.Handle a = actor.ask(g -> g.laneFor("a")).join();
-        ProjectBuildGate.Handle b = actor.ask(g -> g.laneFor("b")).join();
+        ActorRef<ProjectBuildGate.Lane> a = actor.ask(g -> g.laneFor("a")).join();
+        ActorRef<ProjectBuildGate.Lane> b = actor.ask(g -> g.laneFor("b")).join();
         // The order of events is kept by an actor of its own, so no list is shared between lanes.
         ActorRef<List<String>> events = system.actorOf("events", new ArrayList<String>());
         // a's work holds its lane for a while; b's work must run, and end, inside that while.
         Hold bRan = new Hold();
-        CompletableFuture<String> aResult = a.lane().ask(l -> l.run(() -> {
+        CompletableFuture<String> aResult = a.ask(l -> l.run(() -> {
             assertTrue(bRan.await(), "b never ran while a held its lane");
             events.tell(e -> e.add("a")).join();
             return "a";
-        }), a.pool());
-        b.lane().ask(l -> l.<String>run(() -> { events.tell(e -> e.add("b")).join(); bRan.open(); return "b"; }), b.pool()).join();
+        }));
+        b.ask(l -> l.<String>run(() -> { events.tell(e -> e.add("b")).join(); bRan.open(); return "b"; })).join();
         aResult.join();
         assertEquals(List.of("b", "a"), events.ask(e -> List.copyOf(e)).join());
     }

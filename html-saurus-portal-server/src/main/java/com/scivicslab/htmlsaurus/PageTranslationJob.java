@@ -27,16 +27,50 @@ import java.util.logging.Logger;
  */
 class PageTranslationJob {
 
-    private static final Logger logger = Logger.getLogger(PageTranslationJob.class.getName());
-
     /** One block of the page: its text and the language to translate it into. */
     record Block(String text, String lang) {}
 
-    /** Starts translating one block. May block the caller to pace it; the future completes with the
-     *  translation, or exceptionally when this block cannot be translated. */
+    /** Starts translating one block. May block the caller to pace it; the {@link Pending} gives the translation,
+     *  or fails when this block cannot be translated. */
     @FunctionalInterface
     interface BlockTranslator {
-        CompletableFuture<String> translate(String text, String lang) throws Exception;
+        Pending<String> translate(String text, String lang) throws Exception;
+    }
+
+    /**
+     * Waits for one started block, then settles it. Its turns are {@code askNow}: each waiting block is on a virtual
+     * thread of its own, outside the turn order, so the page keeps starting blocks while earlier ones are still out. It
+     * holds only what it was given and changes none of it.
+     */
+    private static final class Settler {
+        private static final Logger log = Logger.getLogger(Settler.class.getName());
+
+        private final ActorRef<PageProgress> progress;
+        private final Job<ImportOutcome> job;
+        private final int total;
+
+        Settler(ActorRef<PageProgress> progress, Job<ImportOutcome> job, int total) {
+            this.progress = progress;
+            this.job = job;
+            this.total = total;
+        }
+
+        /** Blocks until the translation is in (or failed), settles the block in the progress, reports how far the page is. */
+        PageProgress.Counts settle(String key, Pending<String> pending) {
+            String translated = null;
+            try {
+                translated = pending.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.log(Level.WARNING, "Page translation: a block was interrupted", e);
+            } catch (Exception e) {
+                log.log(Level.WARNING, "Page translation: a block failed", e);
+            }
+            String settledText = translated;
+            PageProgress.Counts counts = progress.ask(p -> p.settle(key, settledText)).join();
+            job.progress(counts.finished(), total);
+            return counts;
+        }
     }
 
     private final List<Block> blocks;
@@ -65,7 +99,9 @@ class PageTranslationJob {
 
         String[] name = new String[1];
         ActorRef<PageProgress> progress = PageProgress.host(system, cache, total, name);
+        String settlerName = "page-translation-settler-" + name[0];
         try {
+            ActorRef<Settler> settler = system.actorOf(settlerName, new Settler(progress, job, total));
             // One settle message per started translation; the job ends when every one of them has been answered.
             List<CompletableFuture<PageProgress.Counts>> settled = new ArrayList<>();
             for (Block block : blocks) {
@@ -76,15 +112,8 @@ class PageTranslationJob {
                 PageProgress.Admission admission = progress.ask(p -> p.admit(key)).join();
                 if (admission == PageProgress.Admission.TRANSLATE) {
                     // May hold the caller: the broker's queue paces the page here, outside the actor.
-                    CompletableFuture<String> future = translator.translate(block.text(), block.lang());
-                    settled.add(future.handle((text, error) -> {
-                        if (error != null) logger.log(Level.WARNING, "Page translation: a block failed", error);
-                        return error == null ? text : null;
-                    }).thenCompose(translated -> progress.ask(p -> p.settle(key, translated)))
-                      .thenApply(counts -> {
-                          job.progress(counts.finished(), total);
-                          return counts;
-                      }));
+                    Pending<String> pending = translator.translate(block.text(), block.lang());
+                    settled.add(settler.askNow(s -> s.settle(key, pending)));
                 }
                 job.progress(progress.ask(PageProgress::counts).join().finished(), total);
             }
@@ -95,6 +124,7 @@ class PageTranslationJob {
                 job.phase(counts.failed() == 0 ? "" : counts.failed() + " block(s) failed");
             }
         } finally {
+            system.removeActor(settlerName);
             system.removeActor(name[0]);
         }
     }

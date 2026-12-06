@@ -1,0 +1,2 @@
+# path primitive count; may only shrink (ConcurrencyPrimitiveRatchetTest)
+html-saurus-lib/src/main/java/com/scivicslab/htmlsaurus/SemanticIndex.java managed-pool 1

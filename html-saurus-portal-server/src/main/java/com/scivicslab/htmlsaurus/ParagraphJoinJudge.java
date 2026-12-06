@@ -2,7 +2,6 @@ package com.scivicslab.htmlsaurus;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -26,7 +25,7 @@ final class ParagraphJoinJudge {
 
     /** One chat question to the local LLM: the same broker queue the translation uses. */
     interface Asker {
-        CompletableFuture<String> ask(String system, String user);
+        Pending<String> ask(String system, String user);
     }
 
     /** How much of each paragraph the question shows: enough for the sentence across the cut. */
@@ -53,7 +52,7 @@ final class ParagraphJoinJudge {
      */
     List<Boolean> judge(List<Pair> pairs) {
         List<Pair> shown = pairs.stream().map(p -> new Pair(tail(p.a()), head(p.b()))).toList();
-        List<CompletableFuture<String>> answers = new ArrayList<>();
+        List<Pending<String>> answers = new ArrayList<>();
         List<Boolean> cached = new ArrayList<>();
         for (Pair p : shown) {
             String hit = cache.get(key(p));

@@ -5,9 +5,9 @@ import java.util.function.BiFunction;
 /**
  * One blocking translation call to the translation server, for the page translation when no GPU broker is set.
  *
- * <p>A plain POJO hosted as an actor of its own per block, so the call runs on the actor's virtual thread and blocks run
- * side by side. It is a leaf: it asks no actor and waits on none (the wait is on the socket). The caller gets the
- * translation as the future of its {@code ask}.</p>
+ * <p>A plain POJO hosted as one actor, and called with {@code askNow}: each call runs on a virtual thread of its own, so
+ * blocks run side by side. It is a leaf with no state: it asks no actor and waits on none (the wait is on the socket).
+ * The caller gets the translation as the future of its {@code askNow}.</p>
  */
 final class TranslateCall {
 

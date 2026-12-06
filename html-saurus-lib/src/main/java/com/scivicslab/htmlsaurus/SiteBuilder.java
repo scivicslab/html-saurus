@@ -50,7 +50,7 @@ public class SiteBuilder {
     /** Writes the visible name of each ## 参考資料 entry from its data-doc-id. */
     private final ReferenceLabels referenceLabels;
 
-    /** Default parallelism of {@link #build}'s page-conversion {@code ActorSystem}, overridable
+    /** Default parallelism of {@link #build}'s page conversion (slices, one actor each), overridable
      *  via {@link #threads}/{@code --threads} -- deliberately not {@code Runtime.availableProcessors()}
      *  (see {@code BuildParallelization_260822_oo01}: a shared machine should not be saturated by
      *  a default no one chose). */
@@ -60,7 +60,7 @@ public class SiteBuilder {
     /** Holds metadata about each built page for feed and sitemap generation. */
     record PageInfo(String title, String absoluteUrl, String summary, String isoDate) {}
 
-    /** Overrides how many threads {@link #build}'s page-conversion {@code ActorSystem} uses (default {@value #DEFAULT_BUILD_THREADS}). */
+    /** Overrides how many pages {@link #build} converts at a time (default {@value #DEFAULT_BUILD_THREADS}). */
     public SiteBuilder threads(int n) {
         this.buildThreads = n;
         return this;
@@ -274,27 +274,34 @@ public class SiteBuilder {
     }
 
     /**
-     * Converts every Markdown file, one actor per file, bounded by {@code buildThreads}
-     * (the {@code ActorSystem}'s default {@code ManagedThreadPool} -- see
-     * {@code BuildParallelization_260822_oo01}).
+     * Converts every Markdown file, at most {@code buildThreads} at a time: the files are cut into {@code buildThreads}
+     * contiguous slices, one actor per slice, and each actor converts its slice one file after another on its own virtual
+     * thread. A conversion is not only computation: it waits on a {@code git} process for the page's last-modified date and
+     * on files, so it is not given to the managed thread pool, which is for computation (see
+     * {@code BuildParallelization_260822_oo01}). The slices bound how many {@code git} processes run together.
      */
     private void convertMarkdownFiles(List<Path[]> mdFiles, SiteNode root, List<SiteNode> pageOrder) {
         builtPages.clear();
-        ActorSystem buildSystem = new ActorSystem("site-builder", buildThreads);
+        ActorSystem buildSystem = new ActorSystem("site-builder", 1);
         try {
-            // ask with the pool: each conversion runs on one of the buildThreads pool threads, not on a thread of its own.
-            var pool = buildSystem.getManagedThreadPool();
-            List<CompletableFuture<PageInfo>> futures = new ArrayList<>(mdFiles.size());
-            for (Path[] pair : mdFiles) {
-                ActorRef<PageConverter> ref = buildSystem.actorOf(
-                        pair[1].toString(), new PageConverter(this, pair[0], pair[1], root, pageOrder));
-                futures.add(ref.ask(PageConverter::convert, pool));
+            int slices = Math.max(1, Math.min(buildThreads, mdFiles.size()));
+            List<CompletableFuture<List<PageInfo>>> futures = new ArrayList<>(slices);
+            for (int s = 0; s < slices; s++) {
+                int from = (int) ((long) mdFiles.size() * s / slices);
+                int to = (int) ((long) mdFiles.size() * (s + 1) / slices);
+                List<PageConverter> pages = new ArrayList<>(to - from);
+                for (Path[] pair : mdFiles.subList(from, to)) {
+                    pages.add(new PageConverter(this, pair[0], pair[1], root, pageOrder));
+                }
+                ActorRef<Slice> slice = buildSystem.actorOf("slice-" + s, new Slice(pages));
+                futures.add(slice.ask(Slice::convert));
             }
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
             // Each page reports its own entry; collecting them here, in file order, shares no list between the actors.
-            for (CompletableFuture<PageInfo> f : futures) {
-                PageInfo info = f.join();
-                if (info != null) builtPages.add(info);
+            for (CompletableFuture<List<PageInfo>> f : futures) {
+                for (PageInfo info : f.join()) {
+                    if (info != null) builtPages.add(info);
+                }
             }
         } finally {
             buildSystem.terminate();
@@ -389,8 +396,25 @@ public class SiteBuilder {
         feedGenerator.generateJsonFeed();
     }
 
-    /** One Markdown file's conversion, run as its own actor so {@link #build}'s fan-out is bounded
-     *  by the {@code ActorSystem}'s {@link #buildThreads}-sized pool instead of the JVM-wide shared pool -- see {@code BuildParallelization_260822_oo01}. */
+    /** The pages of one slice, converted one after another: {@link #build}'s fan-out is bounded by the number of slices,
+     *  {@link #buildThreads}, not by a pool -- see {@code BuildParallelization_260822_oo01}. */
+    private static final class Slice {
+        private final List<PageConverter> pages;
+
+        Slice(List<PageConverter> pages) {
+            this.pages = pages;
+        }
+
+        List<PageInfo> convert() {
+            List<PageInfo> infos = new ArrayList<>(pages.size());
+            for (PageConverter page : pages) {
+                infos.add(page.convert());
+            }
+            return infos;
+        }
+    }
+
+    /** One Markdown file's conversion. */
     private static final class PageConverter {
         private final SiteBuilder builder;
         private final Path mdFile;

@@ -71,6 +71,10 @@ public class PortalServer implements PortalReads {
     private final EmbeddingClient embed;
     /** Generation client used for on-demand paragraph translation. */
     private final TranslationClient translate;
+    /** The blocking page-translation call, run by {@code askNow} so every block waits on a virtual thread of its own. */
+    private final ActorRef<TranslateCall> translateCall;
+    /** The blocking paragraph-join question, run the same way. */
+    private final ActorRef<ChatCall> chatCall;
     /** The Revise panel's work: locating, proposals, write-back, records (RevisionPanel_261120_oo01). */
     private final RevisionService revision;
     /** Asks chat-ui conversations for the Revise panel's harder revisions (RevisionPanel_261120_oo01). */
@@ -266,6 +270,8 @@ public class PortalServer implements PortalReads {
         this.embed = new EmbeddingClient(System.getenv("EMBEDDING_SERVER_URL"));
         this.translate = new TranslationClient(System.getenv("TRANSLATION_SERVER_URL"),
                 TranslationEndpointState.host(searcherSystem));
+        this.translateCall = searcherSystem.actorOf("translate-call", new TranslateCall(translate::translate));
+        this.chatCall = searcherSystem.actorOf("join-chat-call", new ChatCall(translate::chat));
         this.revision = new RevisionService(worksDir, translate::chatForRevision);
         this.translationCache = TranslationCache.load(worksDir);
         // Asked through the same broker queue (or translation server) the page translation uses, and
@@ -4258,14 +4264,8 @@ public class PortalServer implements PortalReads {
         if (GPU_BROKER != null) {
             return (text, lang) -> translate.translateViaBroker(GPU_BROKER, text, lang);
         }
-        // One actor per block: the blocking call runs on its virtual thread, and blocks run side by side.
-        return (text, lang) -> {
-            String name = "translate-call-" + java.util.UUID.randomUUID();
-            var call = searcherSystem.actorOf(name, new TranslateCall(translate::translate));
-            var answer = call.ask(c -> c.translate(text, lang));
-            answer.whenComplete((a, e) -> searcherSystem.removeActor(name));
-            return answer;
-        };
+        // askNow: the blocking call runs on a virtual thread of its own, and blocks run side by side.
+        return (text, lang) -> Pending.of(translateCall.askNow(c -> c.translate(text, lang)));
     }
 
     /** Reads {@code {"blocks":[{"text":"...","lang":"..."}]}}, or {@code null} after answering 400. */
@@ -4352,14 +4352,9 @@ public class PortalServer implements PortalReads {
         if (GPU_BROKER != null) {
             return (system, user) -> translate.chatViaBroker(GPU_BROKER, system, user);
         }
-        // One actor per question: the blocking call runs on its virtual thread, and questions run side by side.
-        return (system, user) -> {
-            String name = "join-chat-" + java.util.UUID.randomUUID();
-            var call = searcherSystem.actorOf(name, new ChatCall(translate::chat));
-            var answer = call.ask(c -> c.chat(system, user, (int) ParagraphJoinJudge.ANSWER_TIMEOUT_SECONDS));
-            answer.whenComplete((a, e) -> searcherSystem.removeActor(name));
-            return answer;
-        };
+        // askNow: the blocking call runs on a virtual thread of its own, and questions run side by side.
+        return (system, user) -> Pending.of(
+                chatCall.askNow(c -> c.chat(system, user, (int) ParagraphJoinJudge.ANSWER_TIMEOUT_SECONDS)));
     }
 
     /**
