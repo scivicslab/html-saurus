@@ -22,7 +22,7 @@ class GitHistoryTest {
         System.arraycopy(args, 0, cmd, 5, args.length);
         Process p = new ProcessBuilder(cmd).directory(dir.toFile()).redirectErrorStream(true).start();
         p.getInputStream().readAllBytes();
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS));
+        p.onExit().get(60, TimeUnit.SECONDS);
         assertEquals(0, p.exitValue(), String.join(" ", args));
     }
 

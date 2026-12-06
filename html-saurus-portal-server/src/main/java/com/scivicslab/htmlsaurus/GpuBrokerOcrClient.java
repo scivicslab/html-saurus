@@ -2,13 +2,11 @@ package com.scivicslab.htmlsaurus;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import com.scivicslab.gpubroker.client.GpuBrokerClient;
-import com.scivicslab.gpubroker.client.GpuBrokerClientException;
 import com.scivicslab.gpubroker.client.JobResult;
 import com.scivicslab.gpubroker.client.Priority;
 
@@ -86,21 +84,15 @@ class GpuBrokerOcrClient implements OcrClient {
      *  bodies it collects with its own block-level parsers instead. */
     static String submitRaw(GpuBrokerClient client, String queueName, String backendId,
                              MultipartRequest req) throws IOException {
-        CompletableFuture<JobResult> resultFuture = new CompletableFuture<>();
-        try {
-            client.submit(queueName, req.body(), req.contentType(), Priority.BACKGROUND, resultFuture::complete);
-        } catch (GpuBrokerClientException e) {
-            throw new IOException(backendId + " OCR submission to gpu-broker failed", e);
-        }
-
         JobResult result;
         try {
-            result = resultFuture.get(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException(backendId + " OCR via gpu-broker was interrupted", e);
-        } catch (ExecutionException | TimeoutException e) {
-            throw new IOException(backendId + " OCR via gpu-broker did not complete in time", e);
+            result = client.submitForResult(queueName, req.body(), req.contentType(), Priority.BACKGROUND)
+                    .orTimeout(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS).join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof TimeoutException) {
+                throw new IOException(backendId + " OCR via gpu-broker did not complete in time", e);
+            }
+            throw new IOException(backendId + " OCR submission to gpu-broker failed", e);
         }
 
         if (result.status() != JobResult.Status.DONE) {

@@ -89,12 +89,7 @@ class ExportWorkDirectoryLedgerTest {
     void ask_runsOnTheActorsVirtualThread_andACallerMayWaitOnAVirtualThread() throws Exception {
         var actor = hosted();
         java.util.concurrent.atomic.AtomicReference<Thread> served = new java.util.concurrent.atomic.AtomicReference<>();
-        java.util.concurrent.CompletableFuture<Boolean> done = new java.util.concurrent.CompletableFuture<>();
-        Thread.ofVirtual().start(() -> {
-            actor.ask(l -> { served.set(Thread.currentThread()); return l.remembers("x"); }).join();
-            done.complete(true);
-        });
-        assertTrue(done.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        Crowd.call(1, () -> actor.ask(l -> { served.set(Thread.currentThread()); return l.remembers("x"); }).join());
         assertTrue(served.get().isVirtual());
     }
 
@@ -114,8 +109,7 @@ class ExportWorkDirectoryLedgerTest {
         Path forgotten = directory("forgotten");
         actor.tell(l -> l.remember("job", forgotten));
         schedulers.add(ExportWorkDirectoryLedger.sweepEvery(actor, id -> false, 20, java.util.concurrent.TimeUnit.MILLISECONDS));
-        long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        while (Files.exists(forgotten) && System.nanoTime() < end) Thread.sleep(20);
+        Waits.untilTrue(20, 10_000, () -> !Files.exists(forgotten));
         assertFalse(Files.exists(forgotten), "the periodic sweep deleted it");
     }
 

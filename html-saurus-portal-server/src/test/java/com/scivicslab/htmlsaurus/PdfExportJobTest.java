@@ -16,10 +16,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.scivicslab.pojoactor.core.ActorRef;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
@@ -134,8 +134,7 @@ class PdfExportJobTest {
     private Job<ExportOutcome> run(HtmlToPdfPrinter printer, PdfExportJob.HtmlBuild build, ProjectBuildGate.Turn lock) throws Exception {
         PdfExportJob work = new PdfExportJob("proj", docs, staticDir, "A", this.work, printer, build, lock);
         Job<ExportOutcome> job = registry.submit("export", "proj/A", work::exportToPdf, System.currentTimeMillis());
-        long deadline = System.currentTimeMillis() + 20_000;
-        while (!job.isTerminal() && System.currentTimeMillis() < deadline) Thread.sleep(20);
+        Waits.untilTrue(20, 20_000, job::isTerminal);
         assertTrue(job.isTerminal(), "job did not finish");
         return job;
     }
@@ -223,32 +222,32 @@ class PdfExportJobTest {
         assertTrue(((ExportOutcome) job.result()).warning().contains("KaTeX"), "warning: " + ((ExportOutcome) job.result()).warning());
     }
 
-    /** Counts how many exports are rebuilding at once. */
-    private static PdfExportJob.HtmlBuild countingBuild(AtomicInteger running, AtomicInteger most) {
+    /** Counts how many exports are rebuilding at once; the count is kept by an actor. */
+    private static PdfExportJob.HtmlBuild countingBuild(ActorRef<Meter> meter) {
         return () -> {
-            int now = running.incrementAndGet();
-            most.accumulateAndGet(now, Math::max);
-            Thread.sleep(250);
-            running.decrementAndGet();
+            meter.tell(Meter::enter).join();
+            Waits.pause(250);
+            meter.tell(Meter::leave).join();
             return true;
         };
     }
 
     private int mostRebuildingAtOnce(ProjectBuildGate.Turn first, ProjectBuildGate.Turn second) throws Exception {
-        AtomicInteger running = new AtomicInteger();
-        AtomicInteger most = new AtomicInteger();
+        ActorSystem meters = new ActorSystem("rebuild-meter", 1);
+        ActorRef<Meter> meter = meters.actorOf("meter", new Meter());
         Path otherWork = Files.createDirectories(dir.resolve("work2"));
         PdfExportJob one = new PdfExportJob("proj", docs, staticDir, "A", work, new StubPrinter((h, c) -> 1, true),
-                countingBuild(running, most), first);
+                countingBuild(meter), first);
         PdfExportJob two = new PdfExportJob("proj", docs, staticDir, "A", otherWork, new StubPrinter((h, c) -> 1, true),
-                countingBuild(running, most), second);
+                countingBuild(meter), second);
         Job<ExportOutcome> jobOne = registry.submit("export", "one", one::exportToPdf, System.currentTimeMillis());
         Job<ExportOutcome> jobTwo = registry.submit("export", "two", two::exportToPdf, System.currentTimeMillis());
-        long deadline = System.currentTimeMillis() + 20_000;
-        while ((!jobOne.isTerminal() || !jobTwo.isTerminal()) && System.currentTimeMillis() < deadline) Thread.sleep(20);
+        Waits.untilTrue(20, 20_000, () -> jobOne.isTerminal() && jobTwo.isTerminal());
         assertEquals(Job.State.DONE, jobOne.state(), jobOne.error());
         assertEquals(Job.State.DONE, jobTwo.state(), jobTwo.error());
-        return most.get();
+        int most = meter.ask(Meter::most).join();
+        meters.terminate();
+        return most;
     }
 
     @Test
@@ -297,27 +296,29 @@ class PdfExportJobTest {
 
     @Test
     void mayBeStopped_whileTheHtmlIsRebuilt_isFalse_becauseAStoppedBuildLeavesHalfAWrittenSite() throws Exception {
-        java.util.concurrent.CountDownLatch inRebuild = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Hold inRebuild = new Hold();
+        Hold release = new Hold();
+        Hold finish = new Hold();
         Job<ExportOutcome> job = registry.submit("export", "proj/A", (Job<ExportOutcome> j) -> {
             j.phase(PdfExportJob.PHASE_BUILDING_THE_HTML);
-            inRebuild.countDown();
+            inRebuild.open();
             release.await();
             j.phase("Printing (1 of at most 3)");
-            Thread.sleep(2_000);
+            finish.await();
         }, System.currentTimeMillis());
-        assertTrue(inRebuild.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        assertTrue(inRebuild.await());
         assertFalse(PdfExportJob.mayBeStopped(job), "a rebuild is not stopped half way");
-        release.countDown();
-        for (int i = 0; i < 100 && !PdfExportJob.mayBeStopped(job); i++) Thread.sleep(20);
+        release.open();
+        Waits.untilTrue(20, 2_000, () -> PdfExportJob.mayBeStopped(job));
         assertTrue(PdfExportJob.mayBeStopped(job), "once it prints, it may be stopped");
+        finish.open();
     }
 
     @Test
     void mayBeStopped_beforeTheJobHasSaidWhatItDoes_isFalse() throws Exception {
-        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Hold release = new Hold();
         Job<ExportOutcome> job = registry.submit("export", "proj/A", (Job<ExportOutcome> j) -> release.await(), System.currentTimeMillis());
         assertFalse(PdfExportJob.mayBeStopped(job), "a job that has just started is about to rebuild");
-        release.countDown();
+        release.open();
     }
 }

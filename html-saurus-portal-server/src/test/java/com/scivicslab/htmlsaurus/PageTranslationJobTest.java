@@ -43,10 +43,7 @@ class PageTranslationJobTest {
 
     private Job<ImportOutcome> run(PageTranslationJob work) throws Exception {
         Job<ImportOutcome> job = registry.submit("translate", "page", work::run, System.currentTimeMillis());
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (!job.isTerminal() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
+        Waits.untilTrue(20, 10_000, job::isTerminal);
         assertTrue(job.isTerminal(), "job did not finish");
         return job;
     }
@@ -64,7 +61,7 @@ class PageTranslationJobTest {
         TranslationCache cache = TranslationCache.load(dir);
         List<String> asked = Collections.synchronizedList(new ArrayList<>());
         PageTranslationJob work = job(List.of(block("one"), block("two"), block("three")), cache,
-            (text, lang) -> { asked.add(text); return CompletableFuture.completedFuture("T:" + text); });
+            (text, lang) -> { asked.add(text); return Pending.of(CompletableFuture.completedFuture("T:" + text)); });
 
         Job<ImportOutcome> job = run(work);
 
@@ -82,7 +79,7 @@ class PageTranslationJobTest {
         cache.put(TranslationCache.key("one", "Japanese"), "already");
         List<String> asked = Collections.synchronizedList(new ArrayList<>());
         PageTranslationJob work = job(List.of(block("one"), block("two")), cache,
-            (text, lang) -> { asked.add(text); return CompletableFuture.completedFuture("T:" + text); });
+            (text, lang) -> { asked.add(text); return Pending.of(CompletableFuture.completedFuture("T:" + text)); });
 
         Job<ImportOutcome> job = run(work);
 
@@ -96,7 +93,7 @@ class PageTranslationJobTest {
         TranslationCache cache = TranslationCache.load(dir);
         List<String> asked = Collections.synchronizedList(new ArrayList<>());
         PageTranslationJob work = job(List.of(block("same"), block("other"), block("same")), cache,
-            (text, lang) -> { asked.add(text); return CompletableFuture.completedFuture("T:" + text); });
+            (text, lang) -> { asked.add(text); return Pending.of(CompletableFuture.completedFuture("T:" + text)); });
 
         Job<ImportOutcome> job = run(work);
 
@@ -108,9 +105,9 @@ class PageTranslationJobTest {
     void aFailedBlockIsLeftUncachedAndTheRestGoOn() throws Exception {
         TranslationCache cache = TranslationCache.load(dir);
         PageTranslationJob work = job(List.of(block("good"), block("bad"), block("fine")), cache,
-            (text, lang) -> text.equals("bad")
+            (text, lang) -> Pending.of(text.equals("bad")
                 ? CompletableFuture.<String>failedFuture(new java.io.IOException("no"))
-                : CompletableFuture.completedFuture("T:" + text));
+                : CompletableFuture.completedFuture("T:" + text)));
 
         Job<ImportOutcome> job = run(work);
 
@@ -125,16 +122,13 @@ class PageTranslationJobTest {
     void aBlockThatFinishesLaterIsWaitedFor() throws Exception {
         TranslationCache cache = TranslationCache.load(dir);
         CompletableFuture<String> slow = new CompletableFuture<>();
-        PageTranslationJob work = job(List.of(block("slow")), cache, (text, lang) -> slow);
+        PageTranslationJob work = job(List.of(block("slow")), cache, (text, lang) -> Pending.of(slow));
         Job<ImportOutcome> job = registry.submit("translate", "page", work::run, System.currentTimeMillis());
 
-        Thread.sleep(300);
+        Waits.pause(300);
         assertFalse(job.isTerminal(), "the job must wait for the broker's answer");
         slow.complete("done now");
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (!job.isTerminal() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
+        Waits.untilTrue(20, 10_000, job::isTerminal);
 
         assertEquals(Job.State.DONE, job.state());
         assertEquals("done now", cached(cache, "slow"));
@@ -144,15 +138,12 @@ class PageTranslationJobTest {
     void stoppingEndsTheJobWithoutWaitingForTheBroker() throws Exception {
         TranslationCache cache = TranslationCache.load(dir);
         PageTranslationJob work = job(List.of(block("never")), cache,
-            (text, lang) -> new CompletableFuture<>());
+            (text, lang) -> Pending.of(new CompletableFuture<String>()));
         Job<ImportOutcome> job = registry.submit("translate", "page", work::run, System.currentTimeMillis());
 
-        Thread.sleep(200);
+        Waits.pause(200);
         registry.stop(job.id());
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (!job.isTerminal() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
+        Waits.untilTrue(20, 10_000, job::isTerminal);
 
         assertEquals(Job.State.CANCELLED, job.state());
         assertNull(cached(cache, "never"));

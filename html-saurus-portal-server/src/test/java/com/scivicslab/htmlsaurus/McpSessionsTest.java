@@ -45,14 +45,7 @@ class McpSessionsTest {
 
     @Test
     void ask_ofManyVirtualThreads_opensEverySessionWithItsOwnId() throws Exception {
-        List<CompletableFuture<String>> ids = new ArrayList<>();
-        for (int i = 0; i < 64; i++) {
-            CompletableFuture<String> id = new CompletableFuture<>();
-            ids.add(id);
-            Thread.ofVirtual().start(() -> id.complete(actor.ask(McpSessions::open).join()));
-        }
-        Set<String> distinct = new HashSet<>();
-        for (var f : ids) distinct.add(f.get(10, TimeUnit.SECONDS));
+        Set<String> distinct = new HashSet<>(Crowd.call(64, () -> actor.ask(McpSessions::open).join()));
         assertEquals(64, distinct.size());
         assertTrue(actor.ask(McpSessions::newest).join().startsWith("htmlsaurus-"));
     }

@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -57,13 +56,15 @@ class ChatCallTest {
     @Test
     void questionsOfDifferentActorsRunAtTheSameTime() throws Exception {
         int n = 8;
-        CountDownLatch allIn = new CountDownLatch(n);
+        List<Hold> in = new ArrayList<>();
+        for (int i = 0; i < n; i++) in.add(new Hold());
         List<CompletableFuture<String>> answers = new ArrayList<>();
         for (int i = 0; i < n; i++) {
+            Hold mine = in.get(i);
             ActorRef<ChatCall> call = system.actorOf("q" + i, new ChatCall((s, u, t) -> {
-                allIn.countDown();
+                mine.open();
                 // Held until all eight are inside: they could not be, one after another.
-                if (!allIn.await(10, TimeUnit.SECONDS)) throw new IOException("not side by side");
+                for (Hold other : in) if (!other.await()) throw new IOException("not side by side");
                 return "ok";
             }));
             answers.add(call.ask(c -> c.chat("S", "U", 1)));

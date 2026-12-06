@@ -6,17 +6,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** {@link ProjectBuildGate} as a POJO, as the actor builds and scans queue at, and through {@link ProjectBuildGate.Turn}. */
+/** {@link ProjectBuildGate}: one actor lane per key, the mailbox is the queue. */
 class ProjectBuildGateTest {
 
     private ActorSystem system;
@@ -24,7 +21,7 @@ class ProjectBuildGateTest {
 
     @BeforeEach
     void open() {
-        system = new ActorSystem("project-build-gate-test");
+        system = new ActorSystem("project-build-gate-test", 8);
         actor = ProjectBuildGate.host(system);
     }
 
@@ -34,134 +31,116 @@ class ProjectBuildGateTest {
     }
 
     @Test
-    void pojo_theFirstHasTheTurn_theNextWaitsAndIsHandedItOnLeave() {
-        ProjectBuildGate g = new ProjectBuildGate();
-        assertTrue(g.enter("k", 1, () -> { }));
-        Runnable second = () -> { };
-        assertFalse(g.enter("k", 2, second));
-        assertEquals(2, g.inLine("k"));
-        assertSame(second, g.leave("k", 1));
-        assertNull(g.leave("k", 2));
-        assertEquals(0, g.inLine("k"));
+    void laneFor_givesTheSameLaneToTheSameKey_andAnotherToAnotherKey() {
+        ActorRef<ProjectBuildGate.Lane> a1 = actor.ask(g -> g.laneFor("a")).join();
+        ActorRef<ProjectBuildGate.Lane> a2 = actor.ask(g -> g.laneFor("a")).join();
+        ActorRef<ProjectBuildGate.Lane> b = actor.ask(g -> g.laneFor("b")).join();
+        assertSame(a1, a2);
+        assertNotSame(a1, b);
     }
 
     @Test
-    void pojo_keysDoNotWaitForEachOther() {
-        ProjectBuildGate g = new ProjectBuildGate();
-        assertTrue(g.enter("a", 1, () -> { }));
-        assertTrue(g.enter("b", 2, () -> { }));
+    void run_returnsWhatTheWorkReturned() throws Exception {
+        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(actor, "value");
+        assertEquals("done", turn.run(() -> "done"));
     }
 
     @Test
-    void pojo_aWaiterThatWithdrawsIsSkipped_andDoesNotEndTheTurnOfTheHead() {
-        ProjectBuildGate g = new ProjectBuildGate();
-        Runnable third = () -> { };
-        g.enter("k", 1, () -> { });
-        g.enter("k", 2, () -> { });
-        g.enter("k", 3, third);
-        assertNull(g.leave("k", 2));
-        assertEquals(2, g.inLine("k"));
-        assertSame(third, g.leave("k", 1));
+    void run_throwsACheckedExceptionOfTheWorkAsItWas() {
+        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(actor, "checked");
+        IOException thrown = assertThrows(IOException.class, () -> turn.run(() -> { throw new IOException("disk"); }));
+        assertEquals("disk", thrown.getMessage());
     }
 
     @Test
-    void ask_runsOnTheActorsVirtualThread() {
-        AtomicReference<Thread> served = new AtomicReference<>();
-        actor.ask(g -> { served.set(Thread.currentThread()); return 0; }).join();
-        assertNotSame(Thread.currentThread(), served.get());
-        assertTrue(served.get().isVirtual());
+    void run_throwsARuntimeExceptionOfTheWorkAsItWas() {
+        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(actor, "unchecked");
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> turn.run(() -> { throw new IllegalStateException("bad"); }));
+        assertEquals("bad", thrown.getMessage());
     }
 
     @Test
-    void ofManyVirtualThreadsTakingTurnsOnOneKey_neverTwoAtOnce_andAllGetTheirs() throws Exception {
+    void aFailedTurn_doesNotBlockTheNextTurnOfTheKey() throws Exception {
+        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(actor, "recover");
+        assertThrows(IOException.class, () -> turn.run(() -> { throw new IOException("first"); }));
+        assertEquals(2, (int) turn.run(() -> 2));
+    }
+
+    @Test
+    void ofManyCallersOnOneKey_neverTwoAtOnce_andAllGetTheirs() throws Exception {
         ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(actor, "one");
-        AtomicInteger inside = new AtomicInteger();
-        AtomicInteger most = new AtomicInteger();
-        List<CompletableFuture<Void>> done = new ArrayList<>();
-        for (int i = 0; i < 64; i++) {
-            CompletableFuture<Void> d = new CompletableFuture<>();
-            done.add(d);
-            Thread.ofVirtual().start(() -> {
-                try {
-                    long ticket = turn.enter();
-                    try {
-                        most.accumulateAndGet(inside.incrementAndGet(), Math::max);
-                        Thread.sleep(2);
-                        inside.decrementAndGet();
-                    } finally {
-                        turn.leave(ticket);
-                    }
-                    d.complete(null);
-                } catch (Exception e) {
-                    d.completeExceptionally(e);
-                }
-            });
-        }
-        for (var d : done) d.get(30, TimeUnit.SECONDS);
-        assertEquals(1, most.get());
-        assertEquals(0, actor.ask(g -> g.inLine("one")).join());
-    }
-
-    @Test
-    void turnsOfOneKeyAreGivenInTheOrderOfAsking() throws Exception {
-        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(actor, "ordered");
-        List<Integer> order = Collections.synchronizedList(new ArrayList<>());
-        long first = turn.enter();
-        List<Thread> waiters = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
+        ActorRef<Meter> meter = system.actorOf("meter", new Meter());
+        // Callers are actors' asks on the managed pool, not threads made here.
+        // Each caller is an actor of its own, so only the gate can keep them apart.
+        List<CompletableFuture<Integer>> done = new ArrayList<>();
+        for (int i = 0; i < 32; i++) {
             int n = i;
-            Thread t = Thread.ofVirtual().start(() -> {
-                try {
-                    long ticket = turn.enter();
-                    order.add(n);
-                    turn.leave(ticket);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            });
-            waiters.add(t);
-            while (actor.ask(g -> g.inLine("ordered")).join() < n + 2) Thread.sleep(2);
+            ActorRef<Callers> caller = system.actorOf("caller-" + n, new Callers());
+            done.add(caller.ask(c -> c.call(turn, n, meter), system.getManagedThreadPool()));
         }
-        turn.leave(first);
-        for (Thread t : waiters) t.join(10_000);
-        assertEquals(List.of(0, 1, 2, 3, 4), order);
+        CompletableFuture.allOf(done.toArray(new CompletableFuture[0])).join();
+        assertEquals(1, meter.ask(Meter::most).join());
+        assertEquals(32, done.size());
     }
 
     @Test
-    void aWaiterInterruptedWhileWaiting_givesUpItsPlace_andTheTurnPassesOn() throws Exception {
-        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(actor, "interrupt");
-        long first = turn.enter();
-        AtomicReference<Throwable> seen = new AtomicReference<>();
-        Thread waiter = Thread.ofVirtual().start(() -> {
-            try {
-                turn.enter();
-            } catch (InterruptedException e) {
-                seen.set(e);
-            }
-        });
-        while (actor.ask(g -> g.inLine("interrupt")).join() < 2) Thread.sleep(2);
-        waiter.interrupt();
-        waiter.join(10_000);
-        assertInstanceOf(InterruptedException.class, seen.get());
-        assertEquals(1, actor.ask(g -> g.inLine("interrupt")).join());
-        turn.leave(first);
-        assertEquals(0, actor.ask(g -> g.inLine("interrupt")).join());
+    void turnsOfOneKeyRunInTheOrderOfAsking() throws Exception {
+        ActorRef<ProjectBuildGate.Lane> lane = actor.ask(g -> g.laneFor("ordered")).join();
+        List<Integer> order = new ArrayList<>();   // touched only by the lane: one turn at a time
+        List<CompletableFuture<Void>> sent = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            int n = i;
+            sent.add(lane.ask(l -> l.<Void>run(() -> { order.add(n); return null; })));
+        }
+        CompletableFuture.allOf(sent.toArray(new CompletableFuture[0])).join();
+        List<Integer> expected = new ArrayList<>();
+        for (int i = 0; i < 20; i++) expected.add(i);
+        assertEquals(expected, order);
     }
 
     @Test
-    void theGateIsALeaf_noFieldOrMethodHoldsAnActorOrAWaiter() {
+    void keysDoNotWaitForEachOther() throws Exception {
+        ActorRef<ProjectBuildGate.Lane> a = actor.ask(g -> g.laneFor("a")).join();
+        ActorRef<ProjectBuildGate.Lane> b = actor.ask(g -> g.laneFor("b")).join();
+        // The order of events is kept by an actor of its own, so no list is shared between lanes.
+        ActorRef<List<String>> events = system.actorOf("events", new ArrayList<String>());
+        // a's work holds its lane for a while; b's work must run, and end, inside that while.
+        Hold bRan = new Hold();
+        CompletableFuture<String> aResult = a.ask(l -> l.run(() -> {
+            assertTrue(bRan.await(), "b never ran while a held its lane");
+            events.tell(e -> e.add("a")).join();
+            return "a";
+        }));
+        b.ask(l -> l.<String>run(() -> { events.tell(e -> e.add("b")).join(); bRan.open(); return "b"; })).join();
+        aResult.join();
+        assertEquals(List.of("b", "a"), events.ask(e -> List.copyOf(e)).join());
+    }
+
+    @Test
+    void theGateIsALeaf_noFieldHoldsAnActorOrAFuture() {
         for (var f : ProjectBuildGate.class.getDeclaredFields()) {
             if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
-            assertFalse(isActorOrWaiter(f.getType()), f.getName());
-        }
-        for (var m : ProjectBuildGate.class.getDeclaredMethods()) {
-            if (java.lang.reflect.Modifier.isStatic(m.getModifiers())) continue;
-            for (Class<?> p : m.getParameterTypes()) assertFalse(isActorOrWaiter(p), m.getName());
+            if (f.getType() == ActorSystem.class) continue;   // the gate creates lanes in it; nothing else
+            assertFalse(f.getType().getName().startsWith("com.scivicslab.pojoactor."), f.getName());
+            assertFalse(java.util.concurrent.Future.class.isAssignableFrom(f.getType()), f.getName());
         }
     }
 
-    private static boolean isActorOrWaiter(Class<?> t) {
-        return t.getName().startsWith("com.scivicslab.pojoactor.")
-                || java.util.concurrent.Future.class.isAssignableFrom(t);
+    /** A POJO whose method takes a turn: the work of one caller. */
+    static final class Callers {
+        int call(ProjectBuildGate.Turn turn, int n, ActorRef<Meter> meter) {
+            try {
+                return turn.run(() -> {
+                    meter.tell(Meter::enter).join();
+                    // Hold the turn long enough for another caller to overlap if the gate let it.
+                    Waits.pause(2);
+                    meter.tell(Meter::leave).join();
+                    return n;
+                });
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
     }
 }

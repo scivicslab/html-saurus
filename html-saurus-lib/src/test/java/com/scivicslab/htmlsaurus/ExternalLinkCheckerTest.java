@@ -3,15 +3,15 @@ package com.scivicslab.htmlsaurus;
 import com.scivicslab.htmlsaurus.ExternalLinkChecker.Kind;
 import com.scivicslab.htmlsaurus.ExternalLinkChecker.Outcome;
 import com.scivicslab.htmlsaurus.ExternalLinkChecker.Result;
+import com.scivicslab.pojoactor.core.ActorRef;
+import com.scivicslab.pojoactor.core.ActorSystem;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -44,40 +44,42 @@ class ExternalLinkCheckerTest {
 
     @Test
     void oneHostIsAskedOneThingAtATimeAndDifferentHostsOverlap() {
-        AtomicInteger inFlightOnA = new AtomicInteger();
-        AtomicInteger worstOnA = new AtomicInteger();
-        AtomicInteger inFlight = new AtomicInteger();
-        AtomicInteger worstOverall = new AtomicInteger();
-        ExternalLinkChecker.Probe probe = url -> {
-            boolean hostA = url.contains("a.example");
-            int now = inFlight.incrementAndGet();
-            worstOverall.accumulateAndGet(now, Math::max);
-            if (hostA) worstOnA.accumulateAndGet(inFlightOnA.incrementAndGet(), Math::max);
-            try {
-                Thread.sleep(150);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            if (hostA) inFlightOnA.decrementAndGet();
-            inFlight.decrementAndGet();
-            return new Outcome(Kind.OK, 200, "");
-        };
-        long start = System.nanoTime();
-        ExternalLinkChecker.check(urls("https://a.example/1", "https://a.example/2", "https://a.example/3",
-                "https://b.example/1", "https://c.example/1"), probe, 0);
-        long ms = (System.nanoTime() - start) / 1_000_000;
+        ActorSystem system = new ActorSystem("external-link-checker-test", 2);
+        try {
+            // How many are in flight is kept by actors, so that no counter is shared between threads.
+            ActorRef<Meter> onA = system.actorOf("on-a", new Meter());
+            ActorRef<Meter> overall = system.actorOf("overall", new Meter());
+            ExternalLinkChecker.Probe probe = url -> {
+                boolean hostA = url.contains("a.example");
+                overall.tell(Meter::enter).join();
+                if (hostA) onA.tell(Meter::enter).join();
+                Waits.pause(150);
+                if (hostA) onA.tell(Meter::leave).join();
+                overall.tell(Meter::leave).join();
+                return new Outcome(Kind.OK, 200, "");
+            };
+            long start = System.nanoTime();
+            ExternalLinkChecker.check(urls("https://a.example/1", "https://a.example/2", "https://a.example/3",
+                    "https://b.example/1", "https://c.example/1"), probe, 0);
+            long ms = (System.nanoTime() - start) / 1_000_000;
 
-        assertEquals(1, worstOnA.get(), "two requests to one host were in flight at once");
-        assertTrue(worstOverall.get() >= 2, "different hosts never overlapped");
-        // Three in a row on host A take about 450 ms; had every request run in turn, 750 ms.
-        assertTrue(ms < 700, "took " + ms + " ms");
+            assertEquals(1, (int) onA.ask(Meter::most).join(), "two requests to one host were in flight at once");
+            assertTrue(overall.ask(Meter::most).join() >= 2, "different hosts never overlapped");
+            // Three in a row on host A take about 450 ms; had every request run in turn, 750 ms.
+            assertTrue(ms < 700, "took " + ms + " ms");
+        } finally {
+            system.terminate();
+        }
     }
 
     @Test
     void requestsToOneHostStartAtLeastTheIntervalApart() {
-        List<Long> starts = Collections.synchronizedList(new ArrayList<>());
+        ActorSystem system = new ActorSystem("external-link-starts", 1);
+        ActorRef<List<Long>> startsOwner = system.actorOf("starts", new ArrayList<Long>());
         ExternalLinkChecker.check(urls("https://a.example/1", "https://a.example/2", "https://a.example/3"),
-                url -> { starts.add(System.nanoTime()); return new Outcome(Kind.OK, 200, ""); }, 200);
+                url -> { startsOwner.tell(l -> l.add(System.nanoTime())).join(); return new Outcome(Kind.OK, 200, ""); }, 200);
+        List<Long> starts = startsOwner.ask(l -> List.copyOf(l)).join();
+        system.terminate();
         assertEquals(3, starts.size());
         for (int i = 1; i < starts.size(); i++) {
             long gapMs = (starts.get(i) - starts.get(i - 1)) / 1_000_000;

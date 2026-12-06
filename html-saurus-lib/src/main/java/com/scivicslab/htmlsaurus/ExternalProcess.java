@@ -6,7 +6,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Runs one external program and waits for it, for at most a given time.
@@ -56,14 +58,26 @@ final class ExternalProcess {
             Process p = pb.start();
             boolean finished;
             try {
-                finished = p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+                // The exit future composed with its time limit, waited for on the spot; get() keeps the wait interruptible.
+                p.onExit().orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).get();
+                finished = true;
             } catch (InterruptedException e) {
                 p.destroyForcibly();
                 throw e;
+            } catch (ExecutionException e) {
+                if (!(e.getCause() instanceof TimeoutException)) {
+                    p.destroyForcibly();
+                    throw new IOException("waiting for " + command.get(0) + " failed", e.getCause());
+                }
+                finished = false;
             }
             if (!finished) {
                 p.destroyForcibly();
-                p.waitFor();
+                try {
+                    p.onExit().get();
+                } catch (ExecutionException e) {
+                    throw new IOException("waiting for " + command.get(0) + " to end failed", e.getCause());
+                }
             }
             String output = new String(Files.readAllBytes(log), StandardCharsets.UTF_8);
             return new Result(!finished, finished ? p.exitValue() : -1, output);

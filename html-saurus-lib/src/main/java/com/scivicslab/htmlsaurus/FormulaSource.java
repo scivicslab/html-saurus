@@ -35,20 +35,14 @@ final class FormulaSource {
 
     private static final Logger LOG = Logger.getLogger(FormulaSource.class.getName());
 
-    private static SymbolTable symbols;
-    private static TermFactory factory;
-    private static TermWriter writer;
-
-    private FormulaSource() {
+    /** The bundled symbol table and what is built on it: made once, when this holder is first used, and never changed. */
+    private static final class Bundled {
+        static final SymbolTable SYMBOLS = SymbolTable.loadBundled();
+        static final TermFactory FACTORY = new TermFactory(SYMBOLS);
+        static final TermWriter WRITER = new TermWriter(SYMBOLS);
     }
 
-    /** Loads the bundled symbol table once; later calls reuse it. */
-    private static synchronized void load() {
-        if (symbols == null) {
-            symbols = SymbolTable.loadBundled();
-            factory = new TermFactory(symbols);
-            writer = new TermWriter(symbols);
-        }
+    private FormulaSource() {
     }
 
     /**
@@ -77,8 +71,7 @@ final class FormulaSource {
             return markdown;
         }
         try {
-            load();
-            return MarkdownDocument.parse(markdown, factory).render(writer);
+            return MarkdownDocument.parse(markdown, Bundled.FACTORY).render(Bundled.WRITER);
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, "Formula source in " + source + " could not be written as LaTeX: "
                     + e.getMessage() + "; leaving the page as it is.", e);
@@ -109,9 +102,8 @@ final class FormulaSource {
      */
     static String toOmBlocks(String markdown, Path target) {
         try {
-            load();
-            MarkdownDocument.ConversionResult result = MarkdownDocument.parse(markdown, factory)
-                    .convert(DocumentIdentifier.prefixFor(target), factory);
+            MarkdownDocument.ConversionResult result = MarkdownDocument.parse(markdown, Bundled.FACTORY)
+                    .convert(DocumentIdentifier.prefixFor(target), Bundled.FACTORY);
             LOG.info("Formula source in " + target.getFileName() + ": " + result.blocks() + " om blocks, "
                     + result.spans() + " om spans, " + result.unreadable() + " left as LaTeX.");
             return result.document().write();

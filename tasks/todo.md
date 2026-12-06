@@ -441,3 +441,42 @@ Review (chapter split):
   book of its own, so with the option on it is written under `<destPath>/<PDF name>/` (`ChapterSplitter.bookDirectoryName`);
   otherwise every book's `Chap01` would land in the same directory. Checked by hand with two PDFs on a throwaway portal
   (`Book One/Chap01..03`, `Book Two/Chap01..02`), and by `ImportTabE2E` T-7. Full `mvn install`: portal-server 208 tests, green.
+
+
+---
+
+# Actor-only async (branch `actor-only-async`)
+
+Goal: no handmade async in html-saurus. Every wait, queue, timer and thread goes through POJO-actor (tell/ask, managed pool,
+Scheduler). The only future allowed is the one tell/ask returns, composed or joined on the spot.
+
+- [x] Inventory every construct (thread, executor, latch, synchronized, volatile, polling, hand-completed future, commonPool)
+- [x] `ProjectBuildGate`: one lane actor per key, the mailbox is the queue (no tickets, no hand-completed future)
+- [x] `PageTranslationJob`: no wake future and no poll loop; one settle message per translation, `allOf().join()`
+- [x] `TranslationCache`: store actor instead of `synchronized`
+- [x] `FormulaSource`: immutable holder instead of `static synchronized`
+- [x] `SiteBuilder`: conversions bounded by the managed pool, pages collected in file order
+- [x] `SemanticIndex`: range actors instead of pool futures
+- [x] `HttpServer` executors: `RequestActors` (one actor per request) in portal and production servers
+- [x] Process waits via `Process.onExit()`; broker callbacks bridged in one place (`BrokerCalls`)
+- [x] Tests for the changed APIs (`ProjectBuildGateTest`, `SemanticIndexPoolTest`)
+- [ ] Tests for `RequestActors`, `ExportBuilds`, `BrokerCalls`, `SiteBuilder` page order, `TranslationCache` concurrency
+- [ ] Reproduce odd behaviours on the old code (red) and show them gone on the new code (green)
+- [ ] Full `mvn` build and tests on W206 (no `-DskipTests`, `rm -rf target` first)
+- [ ] Commit on the branch; no push; do not restart the live apps on 28001/28009
+
+(Superseded by the review below: `BrokerCalls` moved into gpu-broker-client, the pause is a `Ticks` message, the hooks are gone.)
+
+---
+
+# Remove handmade async (branch `remove-handmade-async`, t1360 / t1411)
+
+- [x] `BrokerCalls` deleted: `GpuBrokerClient.submitForResult` (gpu-broker-client, same branch name, version unchanged) returns the future; the old callback `submit` is kept
+- [x] gpu-broker-client: tracker-owned result futures and drain future; no `volatile`, no poll sleep
+- [x] `HostWorker` pause: `Ticks.pause` (Scheduler message completes a future an actor holds)
+- [x] Shutdown hooks of `SearchServer` and `PortalServer` removed
+- [x] Tests: `Hold` is a future completed by an actor message (never a child process); `Waits` (`pause`, `later`, `until`) for time; `Crowd` for many callers; `Meter` actor for counts
+- [x] Exact-pattern scan over `src/main` and `src/test`: one hit left, `GpuBrokerHttp` `sendAsync` (the JDK client's own future, joined on the spot with a deadline)
+- [ ] W206: `mvn test` of both repos (see the report)
+
+Known consequences: a request in flight at SIGTERM loses its access-log line (no hook); `MathProtectorTest` no longer pins a 256 KiB stack (it runs on the managed pool).

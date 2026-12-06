@@ -57,14 +57,7 @@ class ChatAskLedgerTest {
 
     @Test
     void ask_ofManyVirtualThreads_givesEveryRequestItsOwnId() throws Exception {
-        List<CompletableFuture<String>> ids = new ArrayList<>();
-        for (int i = 0; i < 64; i++) {
-            CompletableFuture<String> id = new CompletableFuture<>();
-            ids.add(id);
-            Thread.ofVirtual().start(() -> id.complete(actor.ask(l -> l.open(5)).join()));
-        }
-        Set<String> distinct = new HashSet<>();
-        for (var f : ids) distinct.add(f.get(10, TimeUnit.SECONDS));
+        Set<String> distinct = new HashSet<>(Crowd.call(64, () -> actor.ask(l -> l.open(5)).join()));
         assertEquals(64, distinct.size());
     }
 

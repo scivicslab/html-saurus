@@ -108,18 +108,12 @@ public final class BuildStages {
         // One build of a site at a time: a second request waits for its turn instead of walking
         // over the files the first is writing (the turn is an actor's queue, not a lock).
         ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(BuildGates.gate(), "html:" + target);
-        long ticket;
         try {
-            ticket = turn.enter();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            System.err.println("Build failed: interrupted while waiting for another build of " + target);
-            return false;
-        }
-        try {
-            return buildAndSwap(target, writer);
-        } finally {
-            turn.leave(ticket);
+            return turn.run(() -> buildAndSwap(target, writer));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Build of " + target + " failed", e);
         }
     }
 
@@ -219,9 +213,9 @@ public final class BuildStages {
         });
     }
 
-    /** The actor that gives out the turns; made when the first build asks for it. */
+    /** The actor that gives out the turns; made when the first build asks for it. Builds of different sites run on its pool side by side. */
     private static final class BuildGates {
-        private static final ActorSystem SYSTEM = new ActorSystem("html-build-gate", 1);
+        private static final ActorSystem SYSTEM = new ActorSystem("html-build-gate", Math.max(4, Runtime.getRuntime().availableProcessors()));
         private static final ActorRef<ProjectBuildGate> GATE = ProjectBuildGate.host(SYSTEM);
         static ActorRef<ProjectBuildGate> gate() { return GATE; }
     }

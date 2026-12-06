@@ -77,6 +77,7 @@ class AccessLogIntegrationTest {
             paths.add("POST /a/b/");
         } finally {
             server.stop(0);
+            ss.drain();   // the request actors end after the client has its answer; their log lines must be in before close
             accessLog.close();
         }
         List<String> lines = Files.readAllLines(log);
@@ -118,6 +119,7 @@ class AccessLogIntegrationTest {
                         .header("X-Forwarded-For", "203.0.113.77"));
             } finally {
                 server.stop(0);
+                ss.drain();   // the request actors end after the client has its answer; their log lines must be in before close
                 accessLog.close();
             }
             String line = Files.readAllLines(log).get(0);
@@ -137,6 +139,7 @@ class AccessLogIntegrationTest {
                 send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/")));
             } finally {
                 server.stop(0);
+                ss.drain();   // the request actors end after the client has its answer; their log lines must be in before close
                 accessLog.close();
             }
             String line = Files.readAllLines(log).get(0);

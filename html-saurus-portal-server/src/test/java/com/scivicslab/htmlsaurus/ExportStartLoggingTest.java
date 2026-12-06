@@ -14,7 +14,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -37,9 +36,11 @@ class ExportStartLoggingTest {
     @TempDir
     Path tempDir;
 
-    private final List<LogRecord> records = Collections.synchronizedList(new ArrayList<>());
+    // The records are kept by an actor, so the threads that log do not share a list.
+    private final com.scivicslab.pojoactor.core.ActorSystem system = new com.scivicslab.pojoactor.core.ActorSystem("log-test", 1);
+    private final com.scivicslab.pojoactor.core.ActorRef<List<LogRecord>> log = system.actorOf("log", new ArrayList<LogRecord>());
     private final Handler handler = new Handler() {
-        @Override public void publish(LogRecord record) { records.add(record); }
+        @Override public void publish(LogRecord record) { log.tell(l -> l.add(record)); }
         @Override public void flush() { }
         @Override public void close() { }
     };
@@ -63,6 +64,11 @@ class ExportStartLoggingTest {
         if (previousChrome == null) System.clearProperty(ChromePrinter.PROPERTY);
         else System.setProperty(ChromePrinter.PROPERTY, previousChrome);
         if (http != null) http.stop(0);
+        system.terminate();
+    }
+
+    private List<LogRecord> records() {
+        return log.ask(List::copyOf).join();
     }
 
     private String startPortal() throws IOException {
@@ -83,25 +89,23 @@ class ExportStartLoggingTest {
     }
 
     private boolean logged(Level level, String... words) {
-        synchronized (records) {
-            return records.stream().anyMatch(r -> r.getLevel().equals(level)
-                    && java.util.Arrays.stream(words).allMatch(w -> java.text.MessageFormat.format(r.getMessage(),
-                            r.getParameters() == null ? new Object[0] : r.getParameters()).contains(w)));
-        }
+        return records().stream().anyMatch(r -> r.getLevel().equals(level)
+                && java.util.Arrays.stream(words).allMatch(w -> java.text.MessageFormat.format(r.getMessage(),
+                        r.getParameters() == null ? new Object[0] : r.getParameters()).contains(w)));
     }
 
     @Test
     void start_whenTheProjectIsUnknown_answers404AndLogsWhyNothingStarted() throws Exception {
         String base = startPortal();
         assertEquals(404, start(base, "{\"project\":\"nope\",\"dir\":\"\"}").statusCode());
-        assertTrue(logged(Level.WARNING, "Export not started", "nope"), "log: " + records.stream().map(LogRecord::getMessage).toList());
+        assertTrue(logged(Level.WARNING, "Export not started", "nope"), "log: " + records().stream().map(LogRecord::getMessage).toList());
     }
 
     @Test
     void start_whenTheDirectoryDoesNotExist_answers400AndLogsTheDirectory() throws Exception {
         String base = startPortal();
         assertEquals(400, start(base, "{\"project\":\"proj\",\"dir\":\"missing\"}").statusCode());
-        assertTrue(logged(Level.WARNING, "Export not started", "missing"), "log: " + records.stream().map(LogRecord::getMessage).toList());
+        assertTrue(logged(Level.WARNING, "Export not started", "missing"), "log: " + records().stream().map(LogRecord::getMessage).toList());
     }
 
     @Test
@@ -109,7 +113,7 @@ class ExportStartLoggingTest {
         String base = startPortal();
         System.setProperty(ChromePrinter.PROPERTY, tempDir.resolve("no-such-chrome").toString());
         assertEquals(500, start(base, "{\"project\":\"proj\",\"dir\":\"A\"}").statusCode());
-        assertTrue(logged(Level.WARNING, "Export not started", "Chrome"), "log: " + records.stream().map(LogRecord::getMessage).toList());
+        assertTrue(logged(Level.WARNING, "Export not started", "Chrome"), "log: " + records().stream().map(LogRecord::getMessage).toList());
     }
 
     @Test
@@ -123,9 +127,9 @@ class ExportStartLoggingTest {
 
         assertEquals(202, start(base, "{\"project\":\"proj\",\"dir\":\"A\"}").statusCode());
 
-        assertTrue(logged(Level.INFO, "Export started", "proj", "A"), "log: " + records.stream().map(LogRecord::getMessage).toList());
-        for (int i = 0; i < 200 && !logged(Level.SEVERE, "Export failed"); i++) Thread.sleep(50);
-        assertTrue(logged(Level.SEVERE, "Export failed", "proj"), "log: " + records.stream().map(LogRecord::getMessage).toList());
+        assertTrue(logged(Level.INFO, "Export started", "proj", "A"), "log: " + records().stream().map(LogRecord::getMessage).toList());
+        Waits.untilTrue(50, 10_000, () -> logged(Level.SEVERE, "Export failed"));
+        assertTrue(logged(Level.SEVERE, "Export failed", "proj"), "log: " + records().stream().map(LogRecord::getMessage).toList());
     }
 
     @Test
@@ -137,17 +141,14 @@ class ExportStartLoggingTest {
         System.setProperty(ChromePrinter.PROPERTY, chrome.toString());
         String jobId = ExportPortalTestSupport.jobIdOf(start(base, "{\"project\":\"proj\",\"dir\":\"A\"}").body());
         // Stop is refused while the HTML is rebuilt; wait until the job prints.
-        for (int i = 0; i < 200; i++) {
-            String jobs = client.send(HttpRequest.newBuilder(URI.create(base + "/api/import/jobs")).build(), HttpResponse.BodyHandlers.ofString()).body();
-            if (jobs.contains("Printing")) break;
-            Thread.sleep(50);
-        }
+        Waits.untilTrue(50, 10_000, () -> client.send(HttpRequest.newBuilder(URI.create(base + "/api/import/jobs")).build(),
+                HttpResponse.BodyHandlers.ofString()).body().contains("Printing"));
 
         client.send(HttpRequest.newBuilder(URI.create(base + "/api/import/stop")).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString("{\"jobId\":\"" + jobId + "\"}")).build(), HttpResponse.BodyHandlers.ofString());
 
-        for (int i = 0; i < 200 && !logged(Level.INFO, "Export stopped"); i++) Thread.sleep(50);
-        assertTrue(logged(Level.INFO, "Export stopped", "proj"), "log: " + records.stream().map(LogRecord::getMessage).toList());
-        assertTrue(records.stream().noneMatch(r -> r.getLevel().equals(Level.SEVERE)), "a stop was logged as a failure");
+        Waits.untilTrue(50, 10_000, () -> logged(Level.INFO, "Export stopped"));
+        assertTrue(logged(Level.INFO, "Export stopped", "proj"), "log: " + records().stream().map(LogRecord::getMessage).toList());
+        assertTrue(records().stream().noneMatch(r -> r.getLevel().equals(Level.SEVERE)), "a stop was logged as a failure");
     }
 }

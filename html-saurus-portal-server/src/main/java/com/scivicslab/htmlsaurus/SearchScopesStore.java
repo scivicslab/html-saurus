@@ -9,8 +9,8 @@ import java.util.concurrent.CompletionException;
 
 /**
  * The server-side file of search scopes. A change reads the file, edits it and writes it back as one step; hosted as an
- * actor ({@link #host}), the steps of different requests are served one at a time, which is what the
- * {@code synchronized} block around them used to guarantee.
+ * actor ({@link #host}), the steps of different requests are served one at a time, which is what a lock around
+ * them used to guarantee.
  *
  * <p>A plain POJO that holds only the file's path. It is a leaf: it asks no actor and waits on none; a test pins this.
  * Callers use {@link #call}, which waits on the calling thread, never inside the actor.</p>

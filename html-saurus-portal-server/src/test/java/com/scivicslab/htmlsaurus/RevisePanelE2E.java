@@ -85,8 +85,8 @@ public class RevisePanelE2E {
             if (chatNode != null && !chatNode.isBlank()) {
                 page.selectOption("#revise-asker", "chat");
                 // A locator, not waitForFunction with an argument: the portal's CSP refuses the eval that needs.
-                page.locator("#revise-chat-node option[value='" + chatNode + "']").waitFor(
-                        new com.microsoft.playwright.Locator.WaitForOptions().setState(WaitForSelectorState.ATTACHED));
+                page.waitForSelector("#revise-chat-node option[value='" + chatNode + "']",
+                        new Page.WaitForSelectorOptions().setState(WaitForSelectorState.ATTACHED));
                 page.selectOption("#revise-chat-node", chatNode);
                 page.fill("#revise-chat-target", System.getenv("ASK_CHAT_TARGET"));
             }

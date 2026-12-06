@@ -5,11 +5,9 @@ import com.scivicslab.jobregistry.Job;
 import com.scivicslab.pojoactor.core.ActorRef;
 import com.scivicslab.pojoactor.core.ActorSystem;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -29,16 +27,50 @@ import java.util.logging.Logger;
  */
 class PageTranslationJob {
 
-    private static final Logger logger = Logger.getLogger(PageTranslationJob.class.getName());
-
     /** One block of the page: its text and the language to translate it into. */
     record Block(String text, String lang) {}
 
-    /** Starts translating one block. May block the caller to pace it; the future completes with the
-     *  translation, or exceptionally when this block cannot be translated. */
+    /** Starts translating one block. May block the caller to pace it; the {@link Pending} gives the translation,
+     *  or fails when this block cannot be translated. */
     @FunctionalInterface
     interface BlockTranslator {
-        CompletableFuture<String> translate(String text, String lang) throws Exception;
+        Pending<String> translate(String text, String lang) throws Exception;
+    }
+
+    /**
+     * Waits for one started block, then settles it. Its turns are {@code askNow}: each waiting block is on a virtual
+     * thread of its own, outside the turn order, so the page keeps starting blocks while earlier ones are still out. It
+     * holds only what it was given and changes none of it.
+     */
+    private static final class Settler {
+        private static final Logger log = Logger.getLogger(Settler.class.getName());
+
+        private final ActorRef<PageProgress> progress;
+        private final Job<ImportOutcome> job;
+        private final int total;
+
+        Settler(ActorRef<PageProgress> progress, Job<ImportOutcome> job, int total) {
+            this.progress = progress;
+            this.job = job;
+            this.total = total;
+        }
+
+        /** Blocks until the translation is in (or failed), settles the block in the progress, reports how far the page is. */
+        PageProgress.Counts settle(String key, Pending<String> pending) {
+            String translated = null;
+            try {
+                translated = pending.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.log(Level.WARNING, "Page translation: a block was interrupted", e);
+            } catch (Exception e) {
+                log.log(Level.WARNING, "Page translation: a block failed", e);
+            }
+            String settledText = translated;
+            PageProgress.Counts counts = progress.ask(p -> p.settle(key, settledText)).join();
+            job.progress(counts.finished(), total);
+            return counts;
+        }
     }
 
     private final List<Block> blocks;
@@ -52,9 +84,6 @@ class PageTranslationJob {
         this.translator = translator;
         this.system = system;
     }
-
-    /** Set by every translation that ends; the job's loop swaps it before it reads the counts, so no end is missed. */
-    private volatile CompletableFuture<Void> wake = new CompletableFuture<>();
 
     /**
      * Translates every block that is not cached yet.
@@ -70,7 +99,11 @@ class PageTranslationJob {
 
         String[] name = new String[1];
         ActorRef<PageProgress> progress = PageProgress.host(system, cache, total, name);
+        String settlerName = "page-translation-settler-" + name[0];
         try {
+            ActorRef<Settler> settler = system.actorOf(settlerName, new Settler(progress, job, total));
+            // One settle message per started translation; the job ends when every one of them has been answered.
+            List<CompletableFuture<PageProgress.Counts>> settled = new ArrayList<>();
             for (Block block : blocks) {
                 if (job.isTerminal()) {
                     return;   // stop() got here first; what is already translated stays cached
@@ -79,38 +112,19 @@ class PageTranslationJob {
                 PageProgress.Admission admission = progress.ask(p -> p.admit(key)).join();
                 if (admission == PageProgress.Admission.TRANSLATE) {
                     // May hold the caller: the broker's queue paces the page here, outside the actor.
-                    CompletableFuture<String> future = translator.translate(block.text(), block.lang());
-                    future.whenComplete((text, error) -> {
-                        if (error != null) logger.log(Level.WARNING, "Page translation: a block failed", error);
-                        String translated = error == null ? text : null;
-                        // The next message of this actor answers after this one, so a read after the wake sees it.
-                        progress.ask(p -> { p.settle(key, translated); return 0; })
-                                .whenComplete((ignored, e) -> wake.complete(null));
-                    });
+                    Pending<String> pending = translator.translate(block.text(), block.lang());
+                    settled.add(settler.askNow(s -> s.settle(key, pending)));
                 }
                 job.progress(progress.ask(PageProgress::counts).join().finished(), total);
             }
-            while (true) {
-                if (job.isTerminal()) {
-                    return;
-                }
-                wake = new CompletableFuture<>();
-                PageProgress.Counts counts = progress.ask(PageProgress::counts).join();
-                job.progress(counts.finished(), total);
-                if (counts.complete()) {
-                    job.phase(counts.failed() == 0 ? "" : counts.failed() + " block(s) failed");
-                    return;
-                }
-                try {
-                    // A stop carries no message to this job, so the wait is bounded and the stop looked for again.
-                    wake.get(1, TimeUnit.SECONDS);
-                } catch (TimeoutException e) {
-                    // look again
-                } catch (ExecutionException e) {
-                    // wake is only ever completed normally
-                }
+            CompletableFuture.allOf(settled.toArray(new CompletableFuture[0])).join();
+            PageProgress.Counts counts = progress.ask(PageProgress::counts).join();
+            job.progress(counts.finished(), total);
+            if (!job.isTerminal() && counts.complete()) {
+                job.phase(counts.failed() == 0 ? "" : counts.failed() + " block(s) failed");
             }
         } finally {
+            system.removeActor(settlerName);
             system.removeActor(name[0]);
         }
     }

@@ -98,14 +98,8 @@ class ProjectRegistryTest {
 
     @Test
     void ofManyVirtualThreadsAddingTheSameName_exactlyOneWins() throws Exception {
-        List<CompletableFuture<Boolean>> answers = new ArrayList<>();
-        for (int i = 0; i < 64; i++) {
-            CompletableFuture<Boolean> answer = new CompletableFuture<>();
-            answers.add(answer);
-            Thread.ofVirtual().start(() -> answer.complete(actor.ask(r -> r.add(project("same"))).join()));
-        }
         int winners = 0;
-        for (CompletableFuture<Boolean> a : answers) if (a.get(10, TimeUnit.SECONDS)) winners++;
+        for (boolean a : Crowd.call(64, () -> actor.ask(r -> r.add(project("same"))).join())) if (a) winners++;
         assertEquals(1, winners);
         assertEquals(1, actor.ask(ProjectRegistry::snapshot).join().size());
     }

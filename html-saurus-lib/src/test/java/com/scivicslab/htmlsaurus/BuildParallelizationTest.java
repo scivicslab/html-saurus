@@ -15,8 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link SiteBuilder#build}'s page conversion runs as one actor per Markdown file, bounded by
- * {@link SiteBuilder#threads} instead of the JVM-wide shared {@code ForkJoinPool.commonPool()}
- * a raw {@code parallelStream()} would use -- see {@code BuildParallelization_260822_oo01}.
+ * {@link SiteBuilder#threads} instead of the JVM-wide shared pool -- see {@code BuildParallelization_260822_oo01}.
  * These tests force the parallelism down to 1 (fully serialized fan-out) and up past the fixture's
  * own file count, checking that {@code build()} still waits for every file and produces the same
  * output regardless of how many actors run at once.

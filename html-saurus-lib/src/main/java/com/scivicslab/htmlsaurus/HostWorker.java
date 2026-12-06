@@ -10,11 +10,13 @@ final class HostWorker {
 
     private final ExternalLinkChecker.Probe probe;
     private final long intervalMs;
+    private final Ticks ticks;
     private long lastStartNanos;
     private boolean asked;
 
-    HostWorker(ExternalLinkChecker.Probe probe, long intervalMs) {
+    HostWorker(ExternalLinkChecker.Probe probe, long intervalMs, Ticks ticks) {
         this.probe = probe;
+        this.ticks = ticks;
         this.intervalMs = intervalMs;
     }
 
@@ -24,7 +26,8 @@ final class HostWorker {
             long waitMs = intervalMs - (System.nanoTime() - lastStartNanos) / 1_000_000;
             if (waitMs > 0) {
                 try {
-                    Thread.sleep(waitMs);
+                    // The pause is a message the clock sends in time; this actor waits for it on its virtual thread.
+                    ticks.pause(waitMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return new ExternalLinkChecker.Outcome(ExternalLinkChecker.Kind.UNCERTAIN, 0, "interrupted");

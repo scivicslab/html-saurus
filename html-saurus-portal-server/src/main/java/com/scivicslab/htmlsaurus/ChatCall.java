@@ -6,9 +6,9 @@ import java.util.concurrent.CompletionException;
 /**
  * One blocking question to the translation server, for {@link ParagraphJoinJudge} when no GPU broker is set.
  *
- * <p>A plain POJO hosted as an actor of its own per question, so the call runs on the actor's virtual thread and
- * several questions run side by side. It is a leaf: it asks no actor and waits on none (the wait is on the socket); a
- * test pins this. The caller gets the answer as the future of its {@code ask}.</p>
+ * <p>A plain POJO hosted as one actor, and called with {@code askNow}: each call runs on a virtual thread of its own, so
+ * several questions run side by side. It is a leaf with no state: it asks no actor and waits on none (the wait is on the
+ * socket); a test pins this. The caller gets the answer as the future of its {@code askNow}.</p>
  */
 final class ChatCall {
 

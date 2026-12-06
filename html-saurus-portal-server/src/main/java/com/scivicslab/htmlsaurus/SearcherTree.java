@@ -75,7 +75,7 @@ final class SearcherTree {
                 ref.ask(searcher -> {
                     searcher.close();
                     return Boolean.TRUE;
-                }).get(10, TimeUnit.SECONDS);
+                }).orTimeout(10, TimeUnit.SECONDS).join();
             } catch (Exception e) {
                 System.err.println("Could not close the searcher " + key + ": " + e.getMessage());
             }

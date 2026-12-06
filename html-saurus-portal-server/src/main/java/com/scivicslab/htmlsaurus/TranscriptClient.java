@@ -1,7 +1,6 @@
 package com.scivicslab.htmlsaurus;
 
 import com.scivicslab.gpubroker.client.GpuBrokerClient;
-import com.scivicslab.gpubroker.client.GpuBrokerClientException;
 import com.scivicslab.gpubroker.client.JobResult;
 import com.scivicslab.gpubroker.client.Priority;
 
@@ -15,8 +14,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
@@ -113,21 +111,15 @@ class TranscriptClient {
     /** Submits one already-built request through gpu-broker and returns the transcript server's
      *  own response body — the same body a direct call would have returned. */
     private String submitViaBroker(byte[] requestBody) throws IOException {
-        CompletableFuture<JobResult> resultFuture = new CompletableFuture<>();
-        try {
-            broker.submit(QUEUE_NAME, requestBody, "application/json", Priority.BACKGROUND,
-                    resultFuture::complete);
-        } catch (GpuBrokerClientException e) {
-            throw new IOException("transcript submission to gpu-broker failed", e);
-        }
         JobResult result;
         try {
-            result = resultFuture.get(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("transcript via gpu-broker was interrupted", e);
-        } catch (ExecutionException | TimeoutException e) {
-            throw new IOException("transcript via gpu-broker did not complete in time", e);
+            result = broker.submitForResult(QUEUE_NAME, requestBody, "application/json", Priority.BACKGROUND)
+                    .orTimeout(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS).join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof TimeoutException) {
+                throw new IOException("transcript via gpu-broker did not complete in time", e);
+            }
+            throw new IOException("transcript submission to gpu-broker failed", e);
         }
         if (result.status() != JobResult.Status.DONE) {
             throw new IOException("transcript failed via gpu-broker: " + result.error());

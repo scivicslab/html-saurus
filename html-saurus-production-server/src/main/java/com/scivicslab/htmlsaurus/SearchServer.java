@@ -36,6 +36,7 @@ public class SearchServer {
     private final Path staticDir;
     private final int port;
     private final ActorSystem searcherSystem = new ActorSystem("searcher-system");
+    private final RequestActors requests = new RequestActors(searcherSystem);
     private final ActorRef<LuceneSearcher> searcher;
     private final Map<String, ActorRef<LuceneSearcher>> localeSearchers = new HashMap<>();
     /** Every path declared in start(), whether or not this deployment registered its handler. */
@@ -77,6 +78,11 @@ public class SearchServer {
      *
      * @return this server
      */
+    /** Waits for the requests accepted so far to end; call it after {@code stop} and before closing the access log. */
+    public void drain() {
+        requests.drain();
+    }
+
     public SearchServer withAccessLog(AccessLog log) {
         this.accessLog = log;
         return this;
@@ -101,12 +107,10 @@ public class SearchServer {
 
         register(server, "/", PUBLIC, () -> this::handleStatic);
 
-        server.setExecutor(null);
+        server.setExecutor(requests);
         server.start();
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            if (accessLog != null) accessLog.close();
-            searcherSystem.terminate();
-        }));
+        // No shutdown hook: a hook is a thread of our own. Nothing is buffered (each log line is written when it is made),
+        // so a process that ends takes nothing with it but the line of a request still in flight.
         System.out.println("Serving at http://localhost:" + server.getAddress().getPort());
         System.out.println("Press Ctrl+C to stop.");
         return server;

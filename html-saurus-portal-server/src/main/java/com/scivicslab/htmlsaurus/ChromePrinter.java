@@ -7,7 +7,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Prints an HTML file to PDF with headless Chrome, the way a browser shows it: KaTeX and Mermaid run, and the fonts
@@ -74,9 +76,13 @@ final class ChromePrinter implements HtmlToPdfPrinter {
         cmd.add(html.toUri().toString());
         Process process = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
-            if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            // The exit future composed with its time limit, waited for on the spot; get() keeps the wait interruptible.
+            process.onExit().orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).get();
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof TimeoutException) {
                 throw new IOException("Chrome did not finish printing within " + timeout.toSeconds() + " s: " + tail(log));
             }
+            throw new IOException("waiting for Chrome failed", e.getCause());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw e;

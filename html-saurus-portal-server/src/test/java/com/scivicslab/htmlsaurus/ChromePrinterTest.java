@@ -36,7 +36,7 @@ class ChromePrinterTest {
 
     private long childPid() throws Exception {
         Path file = dir.resolve("child.pid");
-        for (int i = 0; i < 100 && !(Files.isRegularFile(file) && Files.size(file) > 0); i++) Thread.sleep(50);
+        Waits.untilTrue(50, 10_000, () -> Files.isRegularFile(file) && Files.size(file) > 0);
         return Long.parseLong(Files.readString(file).strip());
     }
 
@@ -50,13 +50,11 @@ class ChromePrinterTest {
         }
     }
 
-    private static boolean isGone(long pid) throws InterruptedException {
-        for (int i = 0; i < 100; i++) {
+    private static boolean isGone(long pid) {
+        return Waits.untilTrue(50, 5_000, () -> {
             Optional<ProcessHandle> handle = ProcessHandle.of(pid);
-            if (handle.isEmpty() || !handle.get().isAlive() || isZombie(pid)) return true;
-            Thread.sleep(50);
-        }
-        return false;
+            return handle.isEmpty() || !handle.get().isAlive() || isZombie(pid);
+        });
     }
 
     @Test
@@ -73,23 +71,24 @@ class ChromePrinterTest {
     void printHtmlToPdf_whenTheThreadIsInterrupted_killsChromeAndItsChildProcessesAndKeepsTheInterrupt() throws Exception {
         ChromePrinter printer = new ChromePrinter(hangingChrome());
         Path html = Files.writeString(dir.resolve("in.html"), "<p>x</p>");
-        AtomicReference<Throwable> thrown = new AtomicReference<>();
-        AtomicReference<Boolean> flagKept = new AtomicReference<>(false);
-        Thread worker = new Thread(() -> {
-            try {
-                printer.printHtmlToPdf(html, dir.resolve("out.pdf"), dir.resolve("work"), Duration.ofMinutes(5));
-            } catch (Throwable t) {
-                thrown.set(t);
-                flagKept.set(Thread.currentThread().isInterrupted());
-            }
+        // This thread prints; a message to an actor interrupts it once Chrome's child has started.
+        Thread printing = Thread.currentThread();
+        Path started = dir.resolve("child.pid");
+        Waits.later(0, () -> {
+            Waits.untilTrue(50, 10_000, () -> Files.isRegularFile(started) && Files.size(started) > 0);
+            printing.interrupt();
         });
-        worker.start();
+        Throwable thrown = null;
+        boolean flagKept = false;
+        try {
+            printer.printHtmlToPdf(html, dir.resolve("out.pdf"), dir.resolve("work"), Duration.ofMinutes(5));
+        } catch (Throwable t) {
+            thrown = t;
+            flagKept = Thread.interrupted();
+        }
         long pid = childPid();
-        worker.interrupt();
-        worker.join(10_000);
-        assertFalse(worker.isAlive(), "the printing thread did not stop");
-        assertTrue(thrown.get() instanceof InterruptedException, "thrown: " + thrown.get());
-        assertTrue(flagKept.get(), "the interrupt flag is set again before the exception is thrown on");
+        assertTrue(thrown instanceof InterruptedException, "thrown: " + thrown);
+        assertTrue(flagKept, "the interrupt flag is set again before the exception is thrown on");
         assertTrue(isGone(pid), "the child process of Chrome is still running");
     }
 }

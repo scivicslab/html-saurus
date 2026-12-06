@@ -49,9 +49,10 @@ public class PortalServer implements PortalReads {
     private final SearcherTree searcherTree;
     /** Every reader's map of the searchers: a read-only view of {@link #searcherTree}. */
     private final Map<String, ActorRef<LuceneSearcher>> searchers;
-    /** The searcher the MCP handler starts from. Re-derived whenever a scan removes a project,
-     *  since the one it pointed at may be the searcher that scan closed. */
-    private volatile ActorRef<LuceneSearcher> defaultSearcher;
+    /** The searcher the MCP handler starts from: the first of the searchers, read from the view each time it is asked for. */
+    private ActorRef<LuceneSearcher> defaultSearcher() {
+        return searchers.values().stream().findFirst().orElse(null);
+    }
     private final int port;
     /** Page-conversion parallelism passed to every {@link Main#build} call this server makes
      *  (see {@code BuildParallelization_260822_oo01}); {@code <= 0} keeps {@link SiteBuilder}'s own default. */
@@ -70,6 +71,10 @@ public class PortalServer implements PortalReads {
     private final EmbeddingClient embed;
     /** Generation client used for on-demand paragraph translation. */
     private final TranslationClient translate;
+    /** The blocking page-translation call, run by {@code askNow} so every block waits on a virtual thread of its own. */
+    private final ActorRef<TranslateCall> translateCall;
+    /** The blocking paragraph-join question, run the same way. */
+    private final ActorRef<ChatCall> chatCall;
     /** The Revise panel's work: locating, proposals, write-back, records (RevisionPanel_261120_oo01). */
     private final RevisionService revision;
     /** Asks chat-ui conversations for the Revise panel's harder revisions (RevisionPanel_261120_oo01). */
@@ -78,6 +83,7 @@ public class PortalServer implements PortalReads {
     private final ParagraphJoinJudge joinJudge;
     /** On-disk cache of past translations, shared across all projects in the portal. */
     private final TranslationCache translationCache;
+    private final TranslationCache joinCache;
     /**
      * Derived, in-memory reverse index of {@code ## 参考文献}: docId -> hit maps of documents
      * that name it as a prerequisite. Rebuilt from Markdown source on demand; never persisted —
@@ -109,7 +115,12 @@ public class PortalServer implements PortalReads {
     /**
      * How an export rebuilds a project's HTML. The builder is the default; a test plugs in a rebuild it can hold up.
      */
-    volatile java.util.function.Function<Project, PdfExportJob.HtmlBuild> exportHtmlBuild = proj -> () -> rebuildHtmlOf(proj);
+    private final ActorRef<ExportBuilds> exportBuilds;
+
+    /** Replaces how an export rebuilds a project's HTML; returns once the replacement is in place. */
+    void replaceExportHtmlBuild(java.util.function.Function<Project, PdfExportJob.HtmlBuild> replacement) {
+        exportBuilds.tell(b -> b.replace(replacement)).join();
+    }
     /** The work directory of each export, so that the ones of jobs the registry forgot can be deleted. */
     private final com.scivicslab.pojoactor.core.ActorRef<ExportWorkDirectoryLedger> exportWorkDirectories;
     /** Number of not-yet-completed OCR pages {@link GpuBrokerOcrClient} allows in flight per
@@ -222,6 +233,7 @@ public class PortalServer implements PortalReads {
         this.port = port;
         this.threads = threads;
         this.buildGate = ProjectBuildGate.host(searcherSystem);
+        this.exportBuilds = ExportBuilds.host(searcherSystem, proj -> () -> rebuildHtmlOf(proj));
         this.registry = ProjectRegistry.host(searcherSystem);
         this.derived = DerivedIndexes.host(searcherSystem);
         for (Path p : projectDirs) {
@@ -250,7 +262,6 @@ public class PortalServer implements PortalReads {
             }
         }
         // MCP handler: in portal mode, use worksDir as root so all projects' docs/ are accessible
-        this.defaultSearcher = searchers.values().stream().findFirst().orElse(null);
         // Semantic related-docs: render the in-memory neighbour index into portal URLs
         // (project-prefixed: /<project>/<page>). Empty index -> empty map -> widget shows nothing.
         Map<String, List<Map<String, String>>> initialRelated = semanticIndex == null ? Map.of()
@@ -259,12 +270,15 @@ public class PortalServer implements PortalReads {
         this.embed = new EmbeddingClient(System.getenv("EMBEDDING_SERVER_URL"));
         this.translate = new TranslationClient(System.getenv("TRANSLATION_SERVER_URL"),
                 TranslationEndpointState.host(searcherSystem));
+        this.translateCall = searcherSystem.actorOf("translate-call", new TranslateCall(translate::translate));
+        this.chatCall = searcherSystem.actorOf("join-chat-call", new ChatCall(translate::chat));
         this.revision = new RevisionService(worksDir, translate::chatForRevision);
         this.translationCache = TranslationCache.load(worksDir);
         // Asked through the same broker queue (or translation server) the page translation uses, and
         // remembered next to the translations (PageTranslationBlocks_261115_oo01).
+        this.joinCache = TranslationCache.load(worksDir, ParagraphJoinJudge.CACHE_FILE);
         this.joinJudge = new ParagraphJoinJudge(
-                TranslationCache.load(worksDir, ParagraphJoinJudge.CACHE_FILE), joinAsker(),
+                joinCache, joinAsker(),
                 line -> java.util.logging.Logger.getLogger(ParagraphJoinJudge.class.getName()).info(line));
         System.out.println("Semantic related-docs: " + initialRelated.size() + " entries (in-memory)");
 
@@ -306,7 +320,7 @@ public class PortalServer implements PortalReads {
             Project proj = project(name);
             return proj == null ? null : readNavbarLabels(proj.projectDir());
         };
-        if (mcpEnabled) this.mcpHandler = new McpHandler(worksDir, () -> defaultSearcher, searchers, this::resolveDocRef,
+        if (mcpEnabled) this.mcpHandler = new McpHandler(worksDir, this::defaultSearcher, searchers, this::resolveDocRef,
             textRelatedResolver, semanticQueryResolver, semanticRelatedResolver,
             siblingsResolver, prerequisiteOfResolver, stageBuilder, reindexAllRunner, scanWorksDirRunner,
             updateAllProjectsRunner, navbarLabelsResolver, this::translateCore, McpSessions.host(searcherSystem));
@@ -439,21 +453,14 @@ public class PortalServer implements PortalReads {
         PdfExportJob.deleteStaleWorkDirectories(Path.of(System.getProperty("java.io.tmpdir")), java.time.Duration.ofDays(1));
         var server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
         server.createContext("/", this::handleAll);
-        // One virtual thread per request: a handler waits on actors and sockets, and none of it should hold a real thread.
-        server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        // One actor per request, on its virtual thread: a handler waits on actors and sockets, and none of it should hold a real thread.
+        server.setExecutor(new RequestActors(searcherSystem));
         server.start();
         // The registry forgets a job an hour after it ended; its PDF is deleted with it.
-        var sweeper = ExportWorkDirectoryLedger.sweepEvery(exportWorkDirectories, this::registryStillKnows,
+        ExportWorkDirectoryLedger.sweepEvery(exportWorkDirectories, this::registryStillKnows,
                 10, java.util.concurrent.TimeUnit.MINUTES);
-        var announcing = openNode()
-                ? WorkspaceAnnouncer.start(searcherSystem, System.getenv(WorkspaceAnnouncer.ENV), port)
-                : java.util.Optional.<com.scivicslab.pojoactor.core.scheduler.Scheduler>empty();
-        // close, not terminate: it also stops the node's receiver.
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            sweeper.close();
-            announcing.ifPresent(com.scivicslab.pojoactor.core.scheduler.Scheduler::close);
-            searcherSystem.close();
-        }));
+        if (openNode()) WorkspaceAnnouncer.start(searcherSystem, System.getenv(WorkspaceAnnouncer.ENV), port);
+        // No shutdown hook: a hook is a thread of our own, and everything it closed is memory that ends with the process.
         System.out.println("Portal at http://localhost:" + server.getAddress().getPort());
         System.out.println("Press Ctrl+C to stop.");
         return server;
@@ -838,17 +845,12 @@ public class PortalServer implements PortalReads {
     private int[] scanWorksDirCore() throws IOException {
         // A key no project name can be: a name is a directory name and holds no NUL.
         var turn = new ProjectBuildGate.Turn(buildGate, "\0scan-works-dir");
-        long ticket;
         try {
-            ticket = turn.enter();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("interrupted while waiting for another scan", e);
-        }
-        try {
-            return scanWorksDirTurn();
-        } finally {
-            turn.leave(ticket);
+            return turn.run(this::scanWorksDirTurn);
+        } catch (IOException | RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("scan of the works directory failed", e);
         }
     }
 
@@ -885,8 +887,6 @@ public class PortalServer implements PortalReads {
             // list in list order. Appending would leave a project found by a scan at the bottom
             // until the next restart moved it to where its name says it belongs.
             registry.tell(ProjectRegistry::sortByName);
-            // The MCP handler's starting searcher may be one this scan just closed.
-            this.defaultSearcher = searchers.values().stream().findFirst().orElse(null);
             invalidatePrerequisiteOfIndex();
         }
         if (!failed.isEmpty()) {
@@ -4264,12 +4264,8 @@ public class PortalServer implements PortalReads {
         if (GPU_BROKER != null) {
             return (text, lang) -> translate.translateViaBroker(GPU_BROKER, text, lang);
         }
-        return (text, lang) -> {
-            String result = translate.translate(text, lang);
-            return result == null
-                ? java.util.concurrent.CompletableFuture.<String>failedFuture(new IOException("translation failed"))
-                : java.util.concurrent.CompletableFuture.completedFuture(result);
-        };
+        // askNow: the blocking call runs on a virtual thread of its own, and blocks run side by side.
+        return (text, lang) -> Pending.of(translateCall.askNow(c -> c.translate(text, lang)));
     }
 
     /** Reads {@code {"blocks":[{"text":"...","lang":"..."}]}}, or {@code null} after answering 400. */
@@ -4347,7 +4343,6 @@ public class PortalServer implements PortalReads {
 
     /** The most candidate pairs one page may ask about. */
     private static final int MAX_JOIN_PAIRS = 3000;
-    private static final java.util.concurrent.atomic.AtomicLong JOIN_CALL_NAMES = new java.util.concurrent.atomic.AtomicLong();
 
     /**
      * How a paragraph-join question reaches the local LLM: through quarkus-gpu-broker's queue when
@@ -4357,14 +4352,9 @@ public class PortalServer implements PortalReads {
         if (GPU_BROKER != null) {
             return (system, user) -> translate.chatViaBroker(GPU_BROKER, system, user);
         }
-        // One actor per question: the blocking call runs on its virtual thread, and questions run side by side.
-        return (system, user) -> {
-            String name = "join-chat-" + JOIN_CALL_NAMES.incrementAndGet();
-            var call = searcherSystem.actorOf(name, new ChatCall(translate::chat));
-            var answer = call.ask(c -> c.chat(system, user, (int) ParagraphJoinJudge.ANSWER_TIMEOUT_SECONDS));
-            answer.whenComplete((a, e) -> searcherSystem.removeActor(name));
-            return answer;
-        };
+        // askNow: the blocking call runs on a virtual thread of its own, and questions run side by side.
+        return (system, user) -> Pending.of(
+                chatCall.askNow(c -> c.chat(system, user, (int) ParagraphJoinJudge.ANSWER_TIMEOUT_SECONDS)));
     }
 
     /**
@@ -4712,7 +4702,7 @@ public class PortalServer implements PortalReads {
         String directory = docs.relativize(chosen).toString().replace('\\', '/');
         Path workDir = Files.createTempDirectory(PdfExportJob.WORK_DIRECTORY_PREFIX);
         PdfExportJob work = new PdfExportJob(proj.name(), docs, proj.staticDir(), directory, workDir,
-            new ChromePrinter(chrome.get()), exportHtmlBuild.apply(proj),
+            new ChromePrinter(chrome.get()), exportBuilds.ask(b -> b.forProject(proj)).join(),
             new ProjectBuildGate.Turn(buildGate, proj.name()));
         String label = proj.name() + (directory.isEmpty() ? "" : "/" + directory);
         com.scivicslab.jobregistry.Job<?> job = batchJobs.submit("export", label, work::exportToPdf, System.currentTimeMillis());

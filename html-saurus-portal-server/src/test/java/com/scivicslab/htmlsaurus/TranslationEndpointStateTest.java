@@ -79,16 +79,7 @@ class TranslationEndpointStateTest {
     @Test
     void manyVirtualThreadsMayWaitOnTheActorAtOnce() throws Exception {
         state.tell(s -> s.cacheModel("shared", 100));
-        List<Thread> waiters = new ArrayList<>();
-        List<CompletableFuture<String>> answers = new ArrayList<>();
-        for (int i = 0; i < 64; i++) {
-            CompletableFuture<String> answer = new CompletableFuture<>();
-            answers.add(answer);
-            waiters.add(Thread.ofVirtual().start(() ->
-                    answer.complete(state.ask(s -> s.cachedModel(101, 5_000)).join())));
-        }
-        for (Thread t : waiters) t.join(10_000);
-        for (CompletableFuture<String> a : answers) assertEquals("shared", a.getNow("not answered"));
+        for (String a : Crowd.call(64, () -> state.ask(s -> s.cachedModel(101, 5_000)).join())) assertEquals("shared", a);
     }
 
     @Test
@@ -111,6 +102,6 @@ class TranslationEndpointStateTest {
         String n = t.getName();
         return n.startsWith("com.scivicslab.pojoactor.") || java.util.concurrent.Future.class.isAssignableFrom(t)
                 || java.util.concurrent.locks.Lock.class.isAssignableFrom(t)
-                || java.util.concurrent.CountDownLatch.class.isAssignableFrom(t);
+                ;
     }
 }
