@@ -158,14 +158,30 @@ public final class PortalServerMain {
         // supervisor (quarkus AI workspace) to mark html-saurus Failed. start() is non-blocking
         // and the HttpServer serves on its own thread pool, so full-text search is available
         // immediately while this (main) thread refreshes the semantic vectors. The refreshed
-        // vectors take effect on the next restart; after the first build they are cached, so
+        // vectors are read in when the refresh is done; after the first build they are cached, so
         // subsequent restarts bind and have semantic search ready quickly.
         SemanticIndex semanticIndex = SemanticIndex.load(projects, BuildStages.SEMANTIC_TOP_K);
-        new PortalServer(worksDir, projects, port, semanticIndex, threads, BasePath.current(), PortalNotice.fromEnvironment(), mcp).start();
+        PortalServer server = new PortalServer(worksDir, projects, port, semanticIndex, threads, BasePath.current(), PortalNotice.fromEnvironment(), mcp);
+        server.start();
         System.out.println("Portal serving on http://0.0.0.0:" + port
-                + "  (full-text ready; refreshing semantic vectors, effective next restart...)");
-        BuildStages.ensureSemanticVectors(projects);
+                + "  (full-text ready; refreshing semantic vectors...)");
+        refreshSemanticVectors(server, projects, BuildStages::ensureSemanticVectors);
         System.out.println("Semantic vectors refresh complete.");
+    }
+
+    /**
+     * The refresh of the semantic vectors that follows the start of the portal: the vectors it builds are
+     * read in at once, so a portal whose projects are copied afresh at every start (and so never has
+     * vectors from before) answers semantic questions without a restart.
+     *
+     * @param server        the running portal
+     * @param projects      the projects it serves
+     * @param ensureVectors builds the vectors that are missing or older than the search index
+     */
+    static void refreshSemanticVectors(PortalServer server, List<Path> projects,
+                                       java.util.function.Consumer<List<Path>> ensureVectors) {
+        ensureVectors.accept(projects);
+        server.reloadSemanticIndex();
     }
 
 }
