@@ -104,10 +104,22 @@ class PortalModeTest {
         while (m.find()) ids.add(m.group(1));
         assertTrue(ids.contains("view-format"), "A dev-mode page must render the format list, got: " + ids);
         assertTrue(ids.contains("translate-btn"), "A dev-mode page must render the Translate button, got: " + ids);
+        assertTrue(ids.contains("code-raptor-btn"), "A dev-mode page must render the code-raptor button, got: " + ids);
         for (String id : ids) {
             assertTrue(html.contains("'" + id + "'"),
                     "The page script must name " + id + ": a control no script names does nothing when used");
         }
+    }
+
+    @Test
+    @DisplayName("the code-raptor button carries the absolute path of the page's Markdown file")
+    void copyBar_codeRaptorButtonCarriesTheMarkdownFile() throws Exception {
+        Path proj = createProject("proj");
+        BuildStages.build(proj.resolve("docs"), proj.resolve("static-html"), false);
+        String html = Files.readString(proj.resolve("static-html/intro/index.html"));
+        Matcher m = Pattern.compile("id=\"code-raptor-btn\" data-file=\"([^\"]+)\"").matcher(html);
+        assertTrue(m.find(), "A dev-mode page must render the code-raptor button with its file");
+        assertEquals(proj.resolve("docs/intro.md").toAbsolutePath().normalize().toString(), m.group(1));
     }
 
     @Test
