@@ -133,7 +133,7 @@ public class SiteBuilder {
             if (Files.isDirectory(defaultDocs)) fallbackDocsDir = defaultDocs;
         }
         this.navBuilder = new NavTreeBuilder(docsDir, converter, currentLocale, defaultLocale, fallbackDocsDir);
-        this.pageRenderer = new PageRenderer(production, config, projectDirName(projectRoot),
+        this.pageRenderer = new PageRenderer(production, config, projectDirName(projectRoot), sourceRoot(projectRoot),
                                              currentLocale, defaultLocale, this.allLocales);
         this.referenceLabels = ReferenceLabels.forProject(projectRoot);
     }
@@ -636,6 +636,15 @@ public class SiteBuilder {
      * @param projectRoot the directory holding {@code docs/}
      * @return that directory's own name, or the empty string if it has none (a filesystem root)
      */
+    /**
+     * @param projectRoot the directory holding {@code docs/}
+     * @return the absolute directory that holds it, against which a page's source path names its Markdown file
+     */
+    static Path sourceRoot(Path projectRoot) {
+        Path abs = projectRoot.toAbsolutePath().normalize();
+        return abs.getParent() == null ? abs : abs.getParent();
+    }
+
     static String projectDirName(Path projectRoot) {
         Path name = projectRoot.toAbsolutePath().normalize().getFileName();
         return name == null ? "" : name.toString();

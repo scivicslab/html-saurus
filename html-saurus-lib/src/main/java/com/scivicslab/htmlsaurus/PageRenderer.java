@@ -45,11 +45,18 @@ class PageRenderer {
      */
     private final String projectDirName;
 
-    PageRenderer(boolean production, ProjectConfig config, String projectDirName,
+    /**
+     * The absolute directory {@link #projectDirName} sits in: the page's source path joined to it is the Markdown file
+     * on disk, which the code-raptor button hands over for editing.
+     */
+    private final java.nio.file.Path sourceRoot;
+
+    PageRenderer(boolean production, ProjectConfig config, String projectDirName, java.nio.file.Path sourceRoot,
                  String currentLocale, String defaultLocale, List<String> allLocales) {
         this.production = production;
         this.config = config;
         this.projectDirName = projectDirName;
+        this.sourceRoot = sourceRoot;
         this.currentLocale = currentLocale;
         this.defaultLocale = defaultLocale;
         this.allLocales = allLocales != null ? allLocales : List.of();
@@ -395,6 +402,11 @@ class PageRenderer {
             sb.append("<button class=\"copy-btn\" id=\"translate-btn\" ")
               .append("title=\"Translate paragraphs, headings, lists, and tables on demand\">")
               .append("&#x1F310; Translate</button>");
+            // Opens this Markdown file in the editor through code-raptor, which hands it to code-server.
+            String mdFile = sourceRoot.resolve(mdSourcePath).toAbsolutePath().normalize().toString();
+            sb.append("<button class=\"copy-btn\" id=\"code-raptor-btn\" data-file=\"").append(escapeHtml(mdFile))
+              .append("\" title=\"Edit ").append(escapeHtml(mdFile)).append(" in code-server, through code-raptor\">")
+              .append("&#x1F985; code-raptor</button>");
             sb.append("</div>\n");
             sb.append(content);
             sb.append("<footer class=\"source-footer\">").append(escapeHtml(mdSourcePath)).append("</footer>\n");

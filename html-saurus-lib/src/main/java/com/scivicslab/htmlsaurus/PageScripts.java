@@ -284,6 +284,15 @@ class PageScripts {
                 });
               }
             })();
+            // Edit this page's Markdown: code-raptor (assumed on port 28002) opens the file in code-server, in the
+            // same tab code-raptor's own links use.
+            (function() {
+              var btn = document.getElementById('code-raptor-btn');
+              if (!btn) return;
+              btn.addEventListener('click', function() {
+                window.open('http://localhost:28002/?edit=' + encodeURIComponent(btn.dataset.file), 'code-server-ide');
+              });
+            })();
             // On-demand translation: paragraphs, headings, list items, and table rows. A whole list
             // is translated as one block, not item by item.
             (function() {
