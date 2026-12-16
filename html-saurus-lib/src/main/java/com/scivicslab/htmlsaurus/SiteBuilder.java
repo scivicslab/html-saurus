@@ -124,7 +124,10 @@ public class SiteBuilder {
         this.allLocales = allLocales != null ? allLocales : List.of();
         Path projectRoot = ConfigReader.findProjectRoot(docsDir);
         this.config = ConfigReader.read(projectRoot, production, currentLocale, siteName);
-        this.converter = new MarkdownConverter();
+        // Pages of an alternate locale link to that locale's pages (see MarkdownConverter).
+        boolean alternateLocale = currentLocale != null && defaultLocale != null && !currentLocale.equals(defaultLocale);
+        this.converter = new MarkdownConverter(alternateLocale ? currentLocale : null, this.allLocales,
+                                               projectRoot.resolve("static"));
         // For alternate locales, use the default-locale docs dir as fallback so untranslated
         // pages still appear in the sidebar (Docusaurus standard behaviour).
         Path fallbackDocsDir = null;

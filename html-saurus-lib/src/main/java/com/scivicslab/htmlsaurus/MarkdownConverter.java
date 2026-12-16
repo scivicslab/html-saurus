@@ -10,6 +10,8 @@ import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.AttributeProvider;
 import org.commonmark.renderer.html.HtmlRenderer;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -39,7 +41,30 @@ class MarkdownConverter {
     private final Parser parser;
     private final HtmlRenderer renderer;
 
+    /** The locale put in front of site-root links, e.g. "en"; null when links are left as written. */
+    private final String linkLocale;
+    /** Every locale of the site: a site-root link that already begins with one of them is left alone. */
+    private final List<String> allLocales;
+    /** The project's {@code static/} directory, whose files are not pages of any locale; may be null. */
+    private final Path staticDir;
+
+    /** A converter that leaves site-root links as written: the default locale, or a site without i18n. */
     MarkdownConverter() {
+        this(null, List.of(), null);
+    }
+
+    /**
+     * A converter for the pages of one locale.
+     *
+     * @param linkLocale the alternate locale whose pages are being converted, or null for the default
+     *                   locale: a body link such as {@code /guides/x} then becomes {@code /en/guides/x}
+     * @param allLocales every locale of the site
+     * @param staticDir  the project's {@code static/} directory, or null
+     */
+    MarkdownConverter(String linkLocale, List<String> allLocales, Path staticDir) {
+        this.linkLocale = linkLocale;
+        this.allLocales = allLocales != null ? allLocales : List.of();
+        this.staticDir = staticDir;
         var extensions = List.of(
             TablesExtension.create(),
             StrikethroughExtension.create(),
@@ -59,9 +84,39 @@ class MarkdownConverter {
                             attributes.put("target", "_blank");
                             attributes.put("rel", "noopener noreferrer");
                         }
+                        if (url != null && addressesLocalePage(url)) {
+                            attributes.put("href", "/" + this.linkLocale + attributes.get("href"));
+                        }
                     }
                 })
                 .build();
+    }
+
+    /**
+     * Whether {@code url}, written in the body of a page of an alternate locale, addresses a page that
+     * the same locale has, so that the locale belongs in front of it.
+     *
+     * <p>Docusaurus resolves a site-root link against the locale's own base URL, so {@code /guides/x}
+     * on an English page is the English {@code /guides/x}. Left as written it would lead the reader
+     * of the English page to the default-locale page. A link that already names a locale, and a link
+     * to a file under {@code static/}, address something else and are left alone.
+     */
+    private boolean addressesLocalePage(String url) {
+        if (linkLocale == null || !url.startsWith("/") || url.startsWith("//")) return false;
+        int end = url.length();
+        for (char stop : new char[] {'#', '?'}) {
+            int at = url.indexOf(stop);
+            if (at >= 0 && at < end) end = at;
+        }
+        String path = url.substring(1, end);
+        int slash = path.indexOf('/');
+        String first = slash >= 0 ? path.substring(0, slash) : path;
+        if (allLocales.contains(first)) return false;
+        if (staticDir != null && !path.isEmpty()) {
+            Path file = staticDir.resolve(path).normalize();
+            if (file.startsWith(staticDir) && Files.isRegularFile(file)) return false;
+        }
+        return true;
     }
 
     /**
