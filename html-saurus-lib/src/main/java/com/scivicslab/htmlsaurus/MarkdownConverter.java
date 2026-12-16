@@ -11,6 +11,7 @@ import org.commonmark.renderer.html.AttributeProvider;
 import org.commonmark.renderer.html.HtmlRenderer;
 
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -113,8 +114,12 @@ class MarkdownConverter {
         String first = slash >= 0 ? path.substring(0, slash) : path;
         if (allLocales.contains(first)) return false;
         if (staticDir != null && !path.isEmpty()) {
-            Path file = staticDir.resolve(path).normalize();
-            if (file.startsWith(staticDir) && Files.isRegularFile(file)) return false;
+            try {
+                Path file = staticDir.resolve(path).normalize();
+                if (file.startsWith(staticDir) && Files.isRegularFile(file)) return false;
+            } catch (InvalidPathException e) {
+                // Not a name the file system can hold, so not a file under static/.
+            }
         }
         return true;
     }
@@ -265,7 +270,7 @@ class MarkdownConverter {
      * because CommonMark does not process Markdown inside HTML blocks.
      * Handles nested tables via depth counting.
      */
-    private static String normalizeHtmlTableBlocks(String markdown) {
+    private String normalizeHtmlTableBlocks(String markdown) {
         StringBuilder result = new StringBuilder();
         int pos = 0;
         while (pos < markdown.length()) {
@@ -295,7 +300,7 @@ class MarkdownConverter {
      * Converts Markdown inline images and links within a string to their HTML equivalents.
      * Images ({@code ![alt](url)}) are processed before links to avoid partial matches.
      */
-    private static String convertInlineMarkdownToHtml(String text) {
+    private String convertInlineMarkdownToHtml(String text) {
         // Unordered lists: groups of "- item" lines → <ul><li>...</li></ul>
         Matcher listM = MD_LIST_BLOCK.matcher(text);
         StringBuffer sb0 = new StringBuffer();
@@ -331,6 +336,8 @@ class MarkdownConverter {
         while (linkM.find()) {
             String linkText = linkM.group(1);
             String url = linkM.group(2).trim();
+            // Same rule as for links CommonMark renders: stay inside the page's locale.
+            if (addressesLocalePage(url)) url = "/" + linkLocale + url;
             linkM.appendReplacement(sb2, Matcher.quoteReplacement(
                 "<a href=\"" + url + "\">" + linkText + "</a>"));
         }

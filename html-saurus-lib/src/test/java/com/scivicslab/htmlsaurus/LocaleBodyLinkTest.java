@@ -38,6 +38,15 @@ class LocaleBodyLinkTest {
         [other host](//example.org/guides/target)
         [external](https://example.org/guides/target)
         [relative](../target)
+
+        <table>
+        <tr><td>
+
+        [in a table](/guides/target)
+        [static in a table](/pdf/paper.pdf)
+
+        </td></tr>
+        </table>
         """;
 
     @TempDir
@@ -89,9 +98,17 @@ class LocaleBodyLinkTest {
     }
 
     @Test
+    @DisplayName("Alternate locale: a link inside an HTML table follows the same rule")
+    void alternateLocale_linkInsideHtmlTable() {
+        assertTrue(enHtml.contains("href=\"/en/guides/target\">in a table<"), "link to a page");
+        assertTrue(enHtml.contains("href=\"/pdf/paper.pdf\">static in a table<"), "file under static/");
+    }
+
+    @Test
     @DisplayName("Default locale: a site-root link is left as written")
     void defaultLocale_siteRootLinkUnchanged() {
         assertTrue(jaHtml.contains("href=\"/guides/target\">page<"), "link to a page");
         assertTrue(jaHtml.contains("href=\"/guides/target#part\">anchored<"), "link with a fragment");
+        assertTrue(jaHtml.contains("href=\"/guides/target\">in a table<"), "link inside an HTML table");
     }
 }
