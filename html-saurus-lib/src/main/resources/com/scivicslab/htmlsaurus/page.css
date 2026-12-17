@@ -485,6 +485,10 @@ main.force-cards table.rule-table { display: none; }
 main.force-cards table.rule-table + .table-cards { display: block; }
 .table-cards table { width: 100%; margin: 0.6rem 0; display: table; }
 .table-cards th { width: 8em; background: var(--c-bg-alt, #f6f8fa); }
+.print-orientation { display: flex; align-items: center; gap: 0.4rem; margin: 0.4rem 0 0.8rem; font-size: 0.875rem; }
+.print-orientation button { background: var(--c-sidebar-bg); border: 1px solid var(--c-border); border-radius: 4px;
+  padding: 0.15rem 0.6rem; font: inherit; color: inherit; cursor: pointer; }
+.print-orientation button[aria-pressed="true"] { background: #2e8555; color: #fff; border-color: #2e8555; }
 .table-mode { display: flex; align-items: center; gap: 0.4rem; margin: 0.8rem 0 0.4rem; font-size: 0.875rem; }
 .table-mode button { background: var(--c-sidebar-bg); border: 1px solid var(--c-border); border-radius: 4px;
   padding: 0.2rem 0.7rem; cursor: pointer; color: inherit; font: inherit; }
@@ -492,6 +496,7 @@ main.force-cards table.rule-table + .table-cards { display: block; }
 
 @media print {
   .table-mode { display: none; }
+  .print-orientation { display: none; }
   main table.rule-cards { display: none !important; }
   main table.rule-cards + .table-cards { display: block !important; }
   main table.rule-table + .table-cards { display: none !important; }
@@ -502,4 +507,7 @@ main.force-cards table.rule-table + .table-cards { display: block; }
   /* On screen a table scrolls sideways; on paper nothing scrolls, so it must lay out in full and wrap. */
   main table { display: table !important; overflow: visible !important; }
   main td code, main th code { overflow-wrap: anywhere; }
+  /* Portrait chosen by hand: a table that fits only landscape prints as its cards. */
+  .hs-force-portrait table.needs-landscape { display: none !important; }
+  .hs-force-portrait table.needs-landscape + .table-cards { display: block !important; }
 }

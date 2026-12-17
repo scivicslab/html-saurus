@@ -39,8 +39,9 @@ final class PdfExportHtml {
      * @param source where the chosen directory is, shown on the cover, for example {@code doc_AASG1/docs/AAS-G1}
      * @param bodies the body of each part in the order of {@code plan.parts()}; {@code null} for a part with no page
      * @param landscape for each part, whether its page was built for A4 landscape (its {@code <main>} has {@value #LANDSCAPE_CLASS})
+     * @param orientation the orientation chosen for the PDF; {@link PrintOrientation#AUTO} follows {@code landscape}
      */
-    record Prepared(PdfExportPlan plan, String source, List<String> bodies, List<Boolean> landscape) {
+    record Prepared(PdfExportPlan plan, String source, List<String> bodies, List<Boolean> landscape, PrintOrientation orientation) {
 
     /**
      * @param pages the page each part starts on, by part number; empty on the first printing, when the table of
@@ -57,8 +58,11 @@ final class PdfExportHtml {
         sb.append("<style>\n").append(pageCss()).append("\n</style>\n");
         sb.append("<style>\n").append(HttpUtils.themeVariables()).append(HttpUtils.docThemeMapping()).append("\n</style>\n");
         sb.append("<style>\n").append(PRINT_CSS).append("\n</style>\n");
+        // Landscape chosen by hand: every page, the cover and the contents included, is A4 landscape.
+        if (orientation == PrintOrientation.LANDSCAPE) sb.append("<style>\n").append(ALL_LANDSCAPE_CSS).append("\n</style>\n");
         sb.append(PageScripts.diagramAndMathScripts(""));
-        sb.append("</head>\n<body>\n");
+        // Portrait chosen by hand: the print CSS of the page shows the cards of a table that fits only landscape.
+        sb.append(orientation == PrintOrientation.PORTRAIT ? "</head>\n<body class=\"" + FORCE_PORTRAIT_CLASS + "\">\n" : "</head>\n<body>\n");
 
         // Cover
         sb.append("<section class=\"hs-cover\"><div class=\"hs-cover-title\">").append(esc(plan.title()))
@@ -84,7 +88,7 @@ final class PdfExportHtml {
             // every other part starts a new one.
             boolean sharesPage = previous != null && previous.folder() && previous.href() == null && p.level() == previous.level() + 1;
             int h = Math.min(p.level(), 6);
-            sb.append("<section class=\"hs-part").append(landscape.get(index) ? " hs-landscape" : "").append(sharesPage ? "" : " hs-break").append("\" id=\"").append(p.anchor()).append("\">\n");
+            sb.append("<section class=\"hs-part").append(orientation == PrintOrientation.AUTO && landscape.get(index) ? " hs-landscape" : "").append(sharesPage ? "" : " hs-break").append("\" id=\"").append(p.anchor()).append("\">\n");
             sb.append("<h").append(h).append(" class=\"hs-part-title").append(p.folder() ? " hs-folder-title" : "").append("\">")
               .append(esc(p.title())).append("</h").append(h).append(">\n");
             // Wrapped in <main> so the page's own "main ..." styles apply as they do on screen.
@@ -107,6 +111,15 @@ final class PdfExportHtml {
      *                        rebuild of the site while Chrome prints does not take the images away
      */
     static Prepared prepare(PdfExportPlan plan, String source, Path staticDir, Path imagesDirectory) throws IOException {
+        return prepare(plan, source, staticDir, imagesDirectory, PrintOrientation.AUTO);
+    }
+
+    /**
+     * Reads the body of every part of a plan from the built pages, for a PDF of the chosen orientation.
+     *
+     * @param orientation the orientation chosen for the PDF (PrintOrientationChoice_261217_oo01)
+     */
+    static Prepared prepare(PdfExportPlan plan, String source, Path staticDir, Path imagesDirectory, PrintOrientation orientation) throws IOException {
         Map<String, String> anchorOfHref = new HashMap<>();
         for (PdfExportPlan.Part p : plan.parts()) {
             if (p.href() != null) anchorOfHref.putIfAbsent(normalize(p.href()), p.anchor());
@@ -117,8 +130,14 @@ final class PdfExportHtml {
             bodies.add(p.href() == null ? null : bodyOfPage(staticDir, p, anchorOfHref, imagesDirectory));
             landscape.add(p.href() != null && isLandscapePage(staticDir, p.href()));
         }
-        return new Prepared(plan, source, bodies, landscape);
+        return new Prepared(plan, source, bodies, landscape, orientation);
     }
+
+    /** The class the print CSS of a page reads to show the cards of a table that fits only landscape. */
+    static final String FORCE_PORTRAIT_CLASS = "hs-force-portrait";
+
+    /** Added after {@link #PRINT_CSS} when landscape is chosen by hand: the default page becomes A4 landscape. */
+    static final String ALL_LANDSCAPE_CSS = "@page { size: A4 landscape; margin: 18mm 16mm 20mm 16mm; }";
 
     /** The class the page builder puts on {@code <main>} of a document that prints on A4 landscape. */
     static final String LANDSCAPE_CLASS = "print-landscape";
@@ -354,6 +373,8 @@ final class PdfExportHtml {
         main table.rule-cards { display: none !important; }
         main table.rule-cards + .table-cards { display: block !important; }
         main table.rule-table + .table-cards { display: none !important; }
+        .hs-force-portrait table.needs-landscape { display: none !important; }
+        .hs-force-portrait table.needs-landscape + .table-cards { display: block !important; }
         .table-cards table { width: 100%; margin: 0.6rem 0; break-inside: avoid; }
         .table-cards th { width: 8em; }
         h1, h2, h3, h4, h5, h6 { break-after: avoid; }

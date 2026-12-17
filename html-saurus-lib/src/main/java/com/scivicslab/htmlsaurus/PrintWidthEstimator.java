@@ -84,6 +84,11 @@ public final class PrintWidthEstimator {
     public static final String HAS_CARDS_CLASS = "rule-cards";
     /** Class of a table the rules keep as a table (it still has cards, shown only when the reader forces them). */
     public static final String KEPT_TABLE_CLASS = "rule-table";
+    /**
+     * Class of a kept table that fits A4 landscape and not A4 portrait. A reader who chooses portrait by hand gets
+     * its cards on paper instead (PrintOrientationChoice_261217_oo01).
+     */
+    public static final String NEEDS_LANDSCAPE_CLASS = "needs-landscape";
     /** Class of the block of cards that follows every table of two or more columns. */
     public static final String CARDS_CLASS = "table-cards";
 
@@ -141,6 +146,7 @@ public final class PrintWidthEstimator {
             if (j.verdict() == Verdict.LANDSCAPE) landscape = true;
             marked = true;
             table.addClass(j.verdict() == Verdict.CARDS ? HAS_CARDS_CLASS : KEPT_TABLE_CLASS);
+            if (j.verdict() == Verdict.LANDSCAPE) table.addClass(NEEDS_LANDSCAPE_CLASS);
             table.after(cardsOf(t));
         }
         return new Result(landscape ? Layout.LANDSCAPE : Layout.PORTRAIT, marked ? doc.body().html() : html);

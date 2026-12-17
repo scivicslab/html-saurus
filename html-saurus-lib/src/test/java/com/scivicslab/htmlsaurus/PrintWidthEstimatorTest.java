@@ -201,6 +201,18 @@ class PrintWidthEstimatorTest {
     }
 
     @Test
+    void onlyATableThatNeedsLandscapeIsMarkedSoThatPortraitChosenByHandCanPrintItsCards() {
+        String html = table(1, 12, 12) + table(1, 20, 20, 20, 20) + table(1, 100, 100);
+        assertEquals(List.of(Verdict.PORTRAIT, Verdict.LANDSCAPE, Verdict.CARDS),
+            PrintWidthEstimator.analyze(html).stream().map(TableJudgement::verdict).toList());
+        var doc = Jsoup.parseBodyFragment(PrintWidthEstimator.decide(html).html());
+        var marked = doc.select("table." + PrintWidthEstimator.NEEDS_LANDSCAPE_CLASS);
+        assertEquals(1, marked.size(), "the portrait table and the cards table are not marked");
+        assertEquals(5, marked.first().select("tr").first().children().size(), "it is the five-column table");
+        assertEquals(1, doc.select("table.needs-landscape + .table-cards").size(), "its cards follow it");
+    }
+
+    @Test
     void anyLandscapeTableMakesTheDocumentLandscape() {
         String html = table(1, 12, 12) + table(1, 20, 20, 20, 20) + table(1, 100, 100);
         assertEquals(Layout.LANDSCAPE, PrintWidthEstimator.decide(html).layout());

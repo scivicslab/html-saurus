@@ -13,6 +13,9 @@ import java.util.regex.Pattern;
  */
 class PageRenderer {
 
+    /** The id of the {@code <style>} that holds the page's {@code @page} rule (PrintOrientationChoice_261217_oo01). */
+    static final String PAGE_SIZE_STYLE_ID = "hs-page-size";
+
     private static final String PAGE_CSS = loadResource("page.css");
 
     private static final Pattern NUM_PREFIX = Pattern.compile("^(\\d+)_(.*)$");
@@ -177,8 +180,9 @@ class PageRenderer {
         PrintWidthEstimator.Result printPlan = PrintWidthEstimator.decide(content);
         content = printPlan.html();
         boolean landscape = printPlan.layout() == PrintWidthEstimator.Layout.LANDSCAPE;
-        sb.append(landscape ? "<style>@page { size: A4 landscape; margin: 16mm; }</style>\n"
-                            : "<style>@page { size: A4 portrait; margin: 16mm; }</style>\n");
+        // The id lets the page script rewrite the orientation when the reader chooses one by hand.
+        sb.append("<style id=\"" + PAGE_SIZE_STYLE_ID + "\">@page { size: A4 ")
+          .append(landscape ? "landscape" : "portrait").append("; margin: 16mm; }</style>\n");
         // Dev only: bake in the shared palette and the --c-* remap so the portal's theme drives
         // this page. The data-hs-theme marker makes the portal's serve-time injection skip pages
         // that already carry it. Omitted in production, where page.css keeps its original colours.
