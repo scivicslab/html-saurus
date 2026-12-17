@@ -66,6 +66,7 @@ final class PdfExportJob {
     private final HtmlToPdfPrinter printer;
     private final HtmlBuild rebuild;
     private final ProjectBuildGate.Turn projectTurn;
+    private final PrintOrientation orientation;
 
     /**
      * @param project     the doc project's name
@@ -80,6 +81,16 @@ final class PdfExportJob {
      */
     PdfExportJob(String project, Path docsDir, Path staticDir, String dirRel, Path workDir, HtmlToPdfPrinter printer,
                  HtmlBuild rebuild, ProjectBuildGate.Turn projectTurn) {
+        this(project, docsDir, staticDir, dirRel, workDir, printer, rebuild, projectTurn, PrintOrientation.AUTO);
+    }
+
+    /**
+     * @param orientation the paper orientation chosen for the PDF (PrintOrientationChoice_261217_oo01); the other
+     *                    parameters are those of the constructor above
+     */
+    PdfExportJob(String project, Path docsDir, Path staticDir, String dirRel, Path workDir, HtmlToPdfPrinter printer,
+                 HtmlBuild rebuild, ProjectBuildGate.Turn projectTurn, PrintOrientation orientation) {
+        this.orientation = orientation;
         this.project = project;
         this.docsDir = docsDir;
         this.staticDir = staticDir;
@@ -113,7 +124,7 @@ final class PdfExportJob {
         PdfExportPlan plan = PdfExportPlan.planOfDirectory(root, dirRel, project);
         if (plan.parts().isEmpty()) throw new IllegalStateException("No document is under docs/" + dirRel);
         String source = project + "/docs" + (dirRel.isBlank() ? "" : "/" + dirRel.replaceAll("^/+|/+$", ""));
-        return new Built(plan, PdfExportHtml.prepare(plan, source, staticDir, workDir.resolve("images")));
+        return new Built(plan, PdfExportHtml.prepare(plan, source, staticDir, workDir.resolve("images"), orientation));
     }
 
     /**

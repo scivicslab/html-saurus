@@ -2352,6 +2352,14 @@ public class PortalServer implements PortalReads {
                   <span class="field-label">Directory (under docs/)</span>
                   <select id="export-dir"></select>
                 </div>
+                <div class="field">
+                  <span class="field-label">Orientation</span>
+                  <select id="export-orientation">
+                    <option value="auto" selected>Auto (each document as its tables need)</option>
+                    <option value="portrait">Portrait (every page)</option>
+                    <option value="landscape">Landscape (every page)</option>
+                  </select>
+                </div>
                 <button class="btn btn-primary" id="export-start" type="button">Make PDF</button>
                 <span class="hint" id="export-status"></span>
               </div>
@@ -3151,7 +3159,8 @@ public class PortalServer implements PortalReads {
                   const r = await fetch(BASE + '/api/export/pdf/start', {method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({project: document.getElementById('export-project').value,
-                                          dir: document.getElementById('export-dir').value})});
+                                          dir: document.getElementById('export-dir').value,
+                                          orientation: document.getElementById('export-orientation').value})});
                   // The answer may not be JSON (a proxy's page, for one), so it is read as text first.
                   const text = await r.text();
                   let answer = null;
@@ -4669,7 +4678,7 @@ public class PortalServer implements PortalReads {
     }
 
     /**
-     * Handles {@code POST /api/export/pdf/start}. JSON body {@code {"project": "...", "dir": "..."}}, {@code dir}
+     * Handles {@code POST /api/export/pdf/start}. JSON body {@code {"project": "...", "dir": "...", "orientation": "auto|portrait|landscape"}}, {@code dir}
      * relative to the project's {@code docs/} ({@code ""} for the whole project). Starts an export job and answers its
      * id at once (ExportToPdf_261119_oo01).
      */
@@ -4692,6 +4701,11 @@ public class PortalServer implements PortalReads {
             refuseExport(ex, 400, "no such directory under docs/: " + dir + " (project " + proj.name() + ")");
             return;
         }
+        java.util.Optional<PrintOrientation> orientation = PrintOrientation.parse(body.get("orientation"));
+        if (orientation.isEmpty()) {
+            refuseExport(ex, 400, "orientation must be auto, portrait or landscape: " + body.get("orientation"));
+            return;
+        }
         java.util.Optional<Path> chrome = ChromePrinter.findChrome();
         if (chrome.isEmpty()) {
             refuseExport(ex, 500, "no Chrome to print with: set -D" + ChromePrinter.PROPERTY
@@ -4703,7 +4717,7 @@ public class PortalServer implements PortalReads {
         Path workDir = Files.createTempDirectory(PdfExportJob.WORK_DIRECTORY_PREFIX);
         PdfExportJob work = new PdfExportJob(proj.name(), docs, proj.staticDir(), directory, workDir,
             new ChromePrinter(chrome.get()), exportBuilds.ask(b -> b.forProject(proj)).join(),
-            new ProjectBuildGate.Turn(buildGate, proj.name()));
+            new ProjectBuildGate.Turn(buildGate, proj.name()), orientation.get());
         String label = proj.name() + (directory.isEmpty() ? "" : "/" + directory);
         com.scivicslab.jobregistry.Job<?> job = batchJobs.submit("export", label, work::exportToPdf, System.currentTimeMillis());
         String startedJobId = job.id();

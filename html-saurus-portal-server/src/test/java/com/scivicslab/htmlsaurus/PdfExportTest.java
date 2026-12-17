@@ -237,6 +237,63 @@ class PdfExportTest {
         assertEquals(1, landscapeParts, "no other part is landscape");
     }
 
+    /** @return the combined HTML of a plan in which one page was built for A4 landscape, for a chosen orientation */
+    private String combinedHtmlWithOneLandscapePage(PrintOrientation orientation) throws Exception {
+        Path staticDir = dir.resolve("static-html");
+        PdfExportPlan plan = PdfExportPlan.planOfDirectory(tree(), "", "doc_AASG1");
+        for (PdfExportPlan.Part p : plan.parts()) {
+            if (p.href() == null) continue;
+            page(staticDir, p.href(), "<p>body of " + p.title() + "</p>");
+            if ("/AAS-G1/CHM13-expr1/Plan/".equals(p.href())) {
+                Path file = PdfExportHtml.builtPageFile(staticDir, p.href());
+                Files.writeString(file, Files.readString(file).replace("<main>", "<main class=\"print-landscape\">"));
+            }
+        }
+        return PdfExportHtml.prepare(plan, "doc_AASG1/docs", staticDir, dir.resolve("images"), orientation).render(Map.of());
+    }
+
+    private static int count(String html, String needle) {
+        return html.split(java.util.regex.Pattern.quote(needle), -1).length - 1;
+    }
+
+    @Test
+    void render_whenTheOrientationIsAuto_printsOnlyThePageBuiltForLandscapeOnLandscape() throws Exception {
+        String html = combinedHtmlWithOneLandscapePage(PrintOrientation.AUTO);
+        assertEquals(1, count(html, "hs-part hs-landscape"));
+        assertTrue(html.contains("<body>"), "no class on the body");
+        assertFalse(html.contains("<style>\n" + PdfExportHtml.ALL_LANDSCAPE_CSS), "the default page stays portrait");
+    }
+
+    @Test
+    void render_whenPortraitIsChosen_printsNoPageOnLandscape_andMarksTheBodySoWideTablesPrintAsCards() throws Exception {
+        String html = combinedHtmlWithOneLandscapePage(PrintOrientation.PORTRAIT);
+        assertEquals(0, count(html, "hs-part hs-landscape"), "the page built for landscape prints portrait too");
+        assertTrue(html.contains("<body class=\"hs-force-portrait\">"));
+        assertTrue(html.contains(".hs-force-portrait table.needs-landscape + .table-cards { display: block !important; }"));
+        assertFalse(html.contains("<style>\n" + PdfExportHtml.ALL_LANDSCAPE_CSS));
+    }
+
+    @Test
+    void render_whenLandscapeIsChosen_makesTheDefaultPageLandscapeSoTheCoverAndTheContentsAreLandscapeToo() throws Exception {
+        String html = combinedHtmlWithOneLandscapePage(PrintOrientation.LANDSCAPE);
+        int base = html.indexOf("@page { size: A4; margin");
+        int all = html.indexOf("<style>\n@page { size: A4 landscape; margin: 18mm 16mm 20mm 16mm; }");
+        assertTrue(base >= 0 && all > base, "the landscape rule comes after the portrait one, so it wins");
+        assertEquals(0, count(html, "hs-part hs-landscape"), "no part needs the named page");
+        assertTrue(html.contains("<body>"));
+    }
+
+    @Test
+    void parse_readsTheThreeValues_takesNoValueAsAuto_andRefusesAnythingElse() {
+        assertEquals(java.util.Optional.of(PrintOrientation.AUTO), PrintOrientation.parse(null));
+        assertEquals(java.util.Optional.of(PrintOrientation.AUTO), PrintOrientation.parse("auto"));
+        assertEquals(java.util.Optional.of(PrintOrientation.PORTRAIT), PrintOrientation.parse("portrait"));
+        assertEquals(java.util.Optional.of(PrintOrientation.LANDSCAPE), PrintOrientation.parse("landscape"));
+        assertTrue(PrintOrientation.parse("sideways").isEmpty());
+        assertTrue(PrintOrientation.parse("").isEmpty());
+        assertTrue(PrintOrientation.parse(1).isEmpty());
+    }
+
     @Test
     void renderCombinedHtml_whenADirectoryIsFollowedByASubdirectory_putsTheirHeadingsOnOnePage() throws Exception {
         Path staticDir = dir.resolve("static-html");
