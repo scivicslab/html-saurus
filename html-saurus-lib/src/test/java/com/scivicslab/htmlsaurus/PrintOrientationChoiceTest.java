@@ -29,18 +29,26 @@ class PrintOrientationChoiceTest {
     }
 
     @Test
-    void theThreeChoicesAreAutoPortraitAndLandscape_andAutoIsWhatThePageWasBuiltWith() {
+    void autoIsWhatThePageWasBuiltWith() {
         String js = script();
-        assertTrue(js.contains("['auto', 'Auto (' + built + ')'], ['portrait', 'Portrait'], ['landscape', 'Landscape']"));
         assertTrue(js.contains("var built = main.classList.contains('print-landscape') ? 'landscape' : 'portrait'"));
         assertTrue(js.contains("var orientation = choice === 'auto' ? built : choice"));
+    }
+
+    @Test
+    void theChoiceIsMadeInThePullDownListThePageRendererWrites() {
+        assertEquals("print-orientation", PageRenderer.PRINT_ORIENTATION_SELECT_ID);
+        String js = script();
+        assertTrue(js.contains("document.getElementById('" + PageRenderer.PRINT_ORIENTATION_SELECT_ID + "')"), "the same id on both sides");
+        assertTrue(js.contains("select.addEventListener('change'"));
+        assertFalse(js.contains("createElement('button')") && js.contains("print-orientation button"), "no buttons under the title");
     }
 
     @Test
     void theChoiceIsKeptPerDocument_andAutoForgetsIt() {
         String js = script();
         assertTrue(js.contains("var key = 'hs-print-orientation:' + location.pathname"));
-        assertTrue(js.contains("if (c[0] === 'auto') localStorage.removeItem(key); else localStorage.setItem(key, c[0])"));
+        assertTrue(js.contains("if (choice === 'auto') localStorage.removeItem(key); else localStorage.setItem(key, choice)"));
     }
 
     @Test
@@ -52,8 +60,9 @@ class PrintOrientationChoiceTest {
     }
 
     @Test
-    void theButtonsAreNotPrinted() throws Exception {
+    void thePullDownListIsNotPrinted() throws Exception {
         String print = css().substring(css().indexOf("@media print"));
-        assertTrue(print.contains(".print-orientation { display: none; }"));
+        assertTrue(print.contains(".copy-bar { display: none; }"));
+        assertFalse(css().contains(".print-orientation"), "the bar of buttons under the title is gone");
     }
 }
