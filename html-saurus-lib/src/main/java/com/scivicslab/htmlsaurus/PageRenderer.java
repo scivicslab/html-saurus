@@ -16,6 +16,9 @@ class PageRenderer {
     /** The id of the {@code <style>} that holds the page's {@code @page} rule (PrintOrientationChoice_261217_oo01). */
     static final String PAGE_SIZE_STYLE_ID = "hs-page-size";
 
+    /** The id of the pull-down list, beside the code-raptor button, that chooses the paper orientation. */
+    static final String PRINT_ORIENTATION_SELECT_ID = "print-orientation";
+
     private static final String PAGE_CSS = loadResource("page.css");
 
     private static final Pattern NUM_PREFIX = Pattern.compile("^(\\d+)_(.*)$");
@@ -411,6 +414,14 @@ class PageRenderer {
             sb.append("<button class=\"copy-btn\" id=\"code-raptor-btn\" data-file=\"").append(escapeHtml(mdFile))
               .append("\" title=\"Edit ").append(escapeHtml(mdFile)).append(" in code-server, through code-raptor\">")
               .append("&#x1F985; code-raptor</button>");
+            // The paper orientation this page prints with, chosen by hand (PrintOrientationChoice_261217_oo01).
+            // The first entry is what the page was built with; PageScripts rewrites the @page rule on a change.
+            sb.append("<select class=\"copy-select\" id=\"" + PRINT_ORIENTATION_SELECT_ID + "\" ")
+              .append("title=\"Paper orientation when this page is printed\">")
+              .append("<option value=\"auto\">&#x1F5A8; Print: auto (").append(landscape ? "landscape" : "portrait").append(")</option>")
+              .append("<option value=\"portrait\">&#x1F5A8; Print: portrait</option>")
+              .append("<option value=\"landscape\">&#x1F5A8; Print: landscape</option>")
+              .append("</select>");
             sb.append("</div>\n");
             sb.append(content);
             sb.append("<footer class=\"source-footer\">").append(escapeHtml(mdSourcePath)).append("</footer>\n");

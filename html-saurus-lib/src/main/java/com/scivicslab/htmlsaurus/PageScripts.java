@@ -39,40 +39,28 @@ class PageScripts {
         return (diagramAndMathScripts("var BASE = 'YADOC_BASE_PATH';") + """
             <script>
             (function() {
-              // The reader's choice of paper orientation for this document (PrintOrientationChoice_261217_oo01).
-              // 'auto' is what the page was built with. The choice rewrites the @page rule, which Chrome follows
-              // in place of the Layout field of its print dialog. With 'portrait', a table that fits only landscape
-              // prints as its cards (hs-force-portrait in the print CSS).
+              // The reader's choice of paper orientation for this document (PrintOrientationChoice_261217_oo01),
+              // made in the pull-down list beside the code-raptor button. 'auto' is what the page was built with.
+              // The choice rewrites the @page rule, which Chrome follows in place of the Layout field of its print
+              // dialog. With 'portrait', a table that fits only landscape prints as its cards (hs-force-portrait
+              // in the print CSS).
               var main = document.querySelector('main');
               var style = document.getElementById('hs-page-size');
-              var heading = main && main.querySelector('h1');
-              if (!main || !style || !heading) return;
+              var select = document.getElementById('print-orientation');
+              if (!main || !style || !select) return;
               var built = main.classList.contains('print-landscape') ? 'landscape' : 'portrait';
               var key = 'hs-print-orientation:' + location.pathname;
-              var choices = [['auto', 'Auto (' + built + ')'], ['portrait', 'Portrait'], ['landscape', 'Landscape']];
-              var printBar = document.createElement('div');
-              printBar.className = 'print-orientation';
-              printBar.appendChild(document.createTextNode('Print: '));
               function apply(choice) {
                 var orientation = choice === 'auto' ? built : choice;
                 style.textContent = '@page { size: A4 ' + orientation + '; margin: 16mm; }';
                 main.classList.toggle('hs-force-portrait', choice === 'portrait');
-                printBar.querySelectorAll('button').forEach(function(b) {
-                  b.setAttribute('aria-pressed', b.dataset.choice === choice ? 'true' : 'false');
-                });
+                select.value = choice;
               }
-              choices.forEach(function(c) {
-                var b = document.createElement('button');
-                b.type = 'button';
-                b.dataset.choice = c[0];
-                b.textContent = c[1];
-                b.addEventListener('click', function() {
-                  if (c[0] === 'auto') localStorage.removeItem(key); else localStorage.setItem(key, c[0]);
-                  apply(c[0]);
-                });
-                printBar.appendChild(b);
+              select.addEventListener('change', function() {
+                var choice = select.value;
+                if (choice === 'auto') localStorage.removeItem(key); else localStorage.setItem(key, choice);
+                apply(choice);
               });
-              heading.insertAdjacentElement('afterend', printBar);
               var stored = localStorage.getItem(key);
               apply(stored === 'portrait' || stored === 'landscape' ? stored : 'auto');
             })();
