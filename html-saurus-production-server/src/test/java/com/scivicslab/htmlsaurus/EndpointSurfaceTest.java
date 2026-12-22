@@ -145,7 +145,8 @@ class EndpointSurfaceTest {
         // the import services fetch and write; PortalServer registers all of them. A deployment
         // cannot reach code that was never packaged with it.
         for (String name : List.of("McpHandler", "PortalServer", "PdfImportService",
-                                   "WordImportService", "WebImportService", "TranscriptClient")) {
+                                   "WordImportService", "TextImportService", "WebImportService",
+                                   "TranscriptClient")) {
             assertThrows(ClassNotFoundException.class,
                     () -> Class.forName("com.scivicslab.htmlsaurus." + name),
                     name + " is on the production server's classpath, so it ships in its jar");

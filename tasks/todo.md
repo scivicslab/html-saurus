@@ -1,3 +1,23 @@
+# Import に Text を足す（2026-12-23）
+
+## 方針（ユーザーの了承済み）
+- 左ペインの Import に Text を足す。`.txt` と、本文が `<pre>` だけの `.htm` をサーバー上のパスで受け取る。
+- 折り返された行をつないで段落にし、項目名を見出し、`<bullet>` を箇条書き、表を等幅にする。`[[Page N]]` は残す。
+- Web の取り込みも、本文が `<pre>` だけのページには同じ変換を使う。
+
+## 作業
+- [x] `TextMarkdown`（変換）、`TextImportService`（読み取り）、`PortalServer` の画面と `/api/import/text`
+- [x] `WebImportService` の `<pre>` だけのページ
+- [x] `TextImportServiceTest`（連邦官報 2026-23529 の抜粋）と `EndpointSurfaceTest`
+- [x] W206 の Pod で全テスト、全文の突き合わせ、`ImportTabE2E text`
+
+## Review
+- 試験: lib 359、build-only 4、production-server 55、portal-server 425、失敗 0。変更前の Web の取り込みでは `theWebImportGivesTheSameBody_fetchedOverHttp` が失敗する。
+- 連邦官報 2026-23529 の全文を変換し、空白・`-`・`:` を除いた文字列が原文と一致した（170,426 文字）。最初の突き合わせで `10<SUP>-14</SUP>` が `10-14` になる誤りが見つかり、上付きと下付きを残すように直した。
+- E2E: X-1（画面から Text を取り込む）、T-1、T-2、T-3 が通った。T-0 は変更前のコードでも失敗する。左ペインの既定が `search` になった後、テストが直されていない。
+
+---
+
 # Export タブ: ディレクトリの全文書を 1 つの PDF にする（2026-11-19）
 
 ## 経緯
