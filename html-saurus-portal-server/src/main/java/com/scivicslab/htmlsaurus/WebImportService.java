@@ -95,6 +95,12 @@ final class WebImportService {
             return new Extracted(title.strip(), "", Map.of());
         }
 
+        // A page that is one <pre> is a plain text file served as HTML. It has no element to walk.
+        String preformatted = TextImportService.preformattedText(root);
+        if (preformatted != null) {
+            return new Extracted(title.strip(), TextMarkdown.convert(preformatted), Map.of());
+        }
+
         // Headings, paragraphs and images in document order: a Markdown document in html-saurus is
         // navigated by its headings (they become the page's table of contents), so the structure
         // the page states is worth keeping rather than flattening to a run of paragraphs.
@@ -147,6 +153,9 @@ final class WebImportService {
                 .timeout(TIMEOUT_MS)
                 .followRedirects(true)
                 .get();
+        // Written back exactly as read: pretty-printing drops line ends inside a <pre> whose
+        // content is nested deeply.
+        page.outputSettings().prettyPrint(false);
         return fetch(page.location() == null || page.location().isBlank() ? url : page.location(),
                 page.outerHtml(), titleOverride, WebImportService::download);
     }

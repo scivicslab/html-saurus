@@ -7,14 +7,14 @@ import java.nio.file.Path;
 
 /**
  * E2E test for the portal sidebar's Import tab (top-level tab, alongside Projects — Search lives
- * inside the Projects tab). Import has a type dropdown (#import-type: PDF / Word / Web page /
+ * inside the Projects tab). Import has a type dropdown (#import-type: PDF / Word / Text / Web page /
  * Video) rather than sub-tabs. PDF and Word take a server-side file path, not a browser upload;
  * Web page and Video take a URL.
  *
  * <p>Requires an already-running dev-mode portal with at least one project named {@code proj1}
  * that has a {@code docs/} directory:
  * <pre>
- *   java -jar html-saurus.jar &lt;worksDir&gt; --portal-mode --serve --port 8600
+ *   java -jar html-saurus-portal-server.jar serve -d &lt;worksDir&gt; -p 8600
  * </pre>
  *
  * <p>Run:
@@ -39,13 +39,18 @@ public class ImportTabE2E {
     public static void main(String[] args) throws Exception {
         try (Playwright playwright = Playwright.create()) {
             Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
-            if (args.length > 0 && args[0].equals("chapters")) {
+            if (args.length > 0 && args[0].equals("text")) {
+                // Only the type picker and the Text import: needs no OCR server.
+                runSubTabSwitching(browser);
+                runTextImport(browser);
+            } else if (args.length > 0 && args[0].equals("chapters")) {
                 // Only the chapter option: needs no OCR server and no model server.
                 runChapterOption(browser);
                 runBulkChapterOption(browser);
             } else {
                 runSubTabSwitching(browser);
                 runWordImport(browser);
+                runTextImport(browser);
                 runWebImport(browser);
                 runPdfImportWithImage(browser);
                 runReloadDoesNotLoseState(browser);
@@ -82,7 +87,7 @@ public class ImportTabE2E {
             page.navigate(BASE_URL + "/");
             page.waitForLoadState();
             page.selectOption("#pane-menu", "import");
-            String[] types = {"word", "web", "video", "pdf"};
+            String[] types = {"word", "text", "web", "video", "pdf"};
             for (String type : types) {
                 page.selectOption("#import-type", type);
                 for (String other : types) {
@@ -98,7 +103,7 @@ public class ImportTabE2E {
             page.navigate(BASE_URL + "/");
             page.waitForLoadState();
             page.selectOption("#pane-menu", "import");
-            for (String type : new String[] {"pdf", "word", "web", "video"}) {
+            for (String type : new String[] {"pdf", "word", "text", "web", "video"}) {
                 page.selectOption("#import-type", type);
                 int count = ((Number) page.evalOnSelector(
                         "#import-" + type + "-project", "el => el.options.length")).intValue();
@@ -132,6 +137,33 @@ public class ImportTabE2E {
                 check(progressText.contains("Done:"), "progress must report success, got: " + progressText);
             } catch (Exception e) {
                 throw new AssertionError("setup/build failed: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    private static void runTextImport(Browser browser) {
+        withPage("X-1: importing a text file by server path writes a Markdown file and reports success", browser, page -> {
+            try {
+                Path txt = Files.createTempFile("e2e-fixture-", ".txt");
+                Files.writeString(txt, "SUMMARY: A fixture paragraph that goes on until it is \nwrapped.\n");
+                page.navigate(BASE_URL + "/");
+                page.waitForLoadState();
+                page.selectOption("#pane-menu", "import");
+                page.selectOption("#import-type", "text");
+                page.selectOption("#import-text-project", "proj1");
+                page.fill("#import-text-dest", "e2e-import-test");
+                page.fill("#import-text-title", "E2E Text Import Test");
+                page.fill("#import-text-path", txt.toAbsolutePath().toString());
+                page.click("#import-text-start");
+                String progressText = "";
+                for (int i = 0; i < 100; i++) {
+                    progressText = page.textContent("#import-progress");
+                    if (progressText.contains("Done:") || progressText.contains("Error")) break;
+                    page.waitForTimeout(100);
+                }
+                check(progressText.contains("Done:"), "progress must report success, got: " + progressText);
+            } catch (java.io.IOException e) {
+                throw new AssertionError("setup failed: " + e.getMessage(), e);
             }
         });
     }

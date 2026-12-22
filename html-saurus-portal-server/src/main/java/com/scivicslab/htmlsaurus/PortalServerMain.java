@@ -105,8 +105,8 @@ public final class PortalServerMain {
 
                 This is the server with the endpoints that reach into the machine it runs on:
                 /mcp reads and writes files and rebuilds projects without asking for a credential,
-                and the Import tab fetches PDFs, Word files, web pages and video transcripts. It
-                binds 0.0.0.0.
+                and the Import tab fetches PDFs, Word and text files, web pages and video transcripts.
+                It binds 0.0.0.0.
 
                 For example:
                 $ java -jar html-saurus-portal-server.jar serve -d ~/works -p 28001

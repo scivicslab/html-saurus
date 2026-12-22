@@ -696,6 +696,13 @@ public class PortalServer implements PortalReads {
             return;
         }
 
+        // Import tab: import a plain text file, no OCR. Form fields: path, project,
+        // destPath, title (optional).
+        if (path.equals("/api/import/text")) {
+            handleImportText(ex);
+            return;
+        }
+
         // Import tab: import a web page, no OCR. Form fields: url, project,
         // destPath, title (optional), filename (optional).
         if (path.equals("/api/import/web")) {
@@ -2151,6 +2158,7 @@ public class PortalServer implements PortalReads {
                   <option value="pdf">PDF</option>
                   <option value="pdf-bulk">PDF (bulk directory)</option>
                   <option value="word">Word</option>
+                  <option value="text">Text</option>
                   <option value="web">Web page</option>
                   <option value="video">Video</option>
                 </select>
@@ -2266,6 +2274,31 @@ public class PortalServer implements PortalReads {
                     <input type="text" id="import-word-path" autocomplete="off" placeholder="/home/devteam/works/document.docx">
                   </div>
                   <div class="btn-row"><button class="btn" type="button" id="import-word-start">Convert &amp; save</button></div>
+                </div>
+              </section>
+
+              <section class="import-panel" id="import-panel-text" hidden>
+                <p class="hint">Give the path of a plain text file on this server: a .txt, or an .htm whose
+                  body is one &lt;pre&gt; block. Wrapped lines are joined into paragraphs, tables keep
+                  their columns, and it is written as one Markdown file under the chosen project's docs/.</p>
+                <div class="card">
+                  <div class="field">
+                    <span class="field-label">Project</span>
+                    <select id="import-text-project"></select>
+                  </div>
+                  <div class="field">
+                    <span class="field-label">Destination path (under docs/)</span>
+                    <input type="text" id="import-text-dest" autocomplete="off" placeholder="papers/my-book">
+                  </div>
+                  <div class="field">
+                    <span class="field-label">Title (optional)</span>
+                    <input type="text" id="import-text-title" autocomplete="off" placeholder="defaults to the page title or filename">
+                  </div>
+                  <div class="field">
+                    <span class="field-label">Text file path</span>
+                    <input type="text" id="import-text-path" autocomplete="off" placeholder="/home/devteam/works/document.txt">
+                  </div>
+                  <div class="btn-row"><button class="btn" type="button" id="import-text-start">Convert &amp; save</button></div>
                 </div>
               </section>
 
@@ -2861,7 +2894,7 @@ public class PortalServer implements PortalReads {
             // undefined there.
             function importProjectSelectIds() {
               return ['import-pdf-project', 'import-pdf-bulk-project', 'import-word-project',
-                'import-web-project', 'import-video-project'];
+                'import-text-project', 'import-web-project', 'import-video-project'];
             }
             function populateImportProjects() {
               var names = Array.prototype.map.call(
@@ -2899,6 +2932,7 @@ public class PortalServer implements PortalReads {
                 'import-pdf-bulk-dest', 'import-pdf-bulk-backend',
                 'import-pdf-bulk-pages-per-file', 'import-pdf-bulk-path',
                 'import-word-dest', 'import-word-title', 'import-word-path',
+                'import-text-dest', 'import-text-title', 'import-text-path',
                 'import-web-dest', 'import-web-title', 'import-web-filename', 'import-web-url',
                 'import-video-dest', 'import-video-title', 'import-video-filename', 'import-video-url'];
               var saved = importFormFieldStore();
@@ -3216,6 +3250,29 @@ public class PortalServer implements PortalReads {
               }
               btn.disabled = false;
             }
+            async function startTextImport() {
+              const progress = document.getElementById('import-progress');
+              const btn = document.getElementById('import-text-start');
+              const path = importField('import-text-path');
+              if (!path) { progress.textContent = 'Give a text file path first.'; return; }
+              const body = new URLSearchParams();
+              body.set('path', path);
+              body.set('project', importField('import-text-project'));
+              body.set('destPath', importField('import-text-dest'));
+              const title = importField('import-text-title');
+              if (title) body.set('title', title);
+              btn.disabled = true;
+              progress.textContent = 'Converting...';
+              try {
+                const r = await fetch(BASE + '/api/import/text', {
+                  method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: body});
+                const j = await r.json();
+                progress.textContent = r.ok ? ('Done: ' + j.file) : ('Error: ' + (j.error || 'unknown'));
+              } catch (e) {
+                progress.textContent = 'Error: ' + e.message;
+              }
+              btn.disabled = false;
+            }
             async function startWebImport() {
               const progress = document.getElementById('import-progress');
               const btn = document.getElementById('import-web-start');
@@ -3278,6 +3335,8 @@ public class PortalServer implements PortalReads {
               if (pdfBulkBtn) pdfBulkBtn.addEventListener('click', startPdfBulkImport);
               var wordBtn = document.getElementById('import-word-start');
               if (wordBtn) wordBtn.addEventListener('click', startWordImport);
+              var textBtn = document.getElementById('import-text-start');
+              if (textBtn) textBtn.addEventListener('click', startTextImport);
               var webBtn = document.getElementById('import-web-start');
               if (webBtn) webBtn.addEventListener('click', startWebImport);
               var videoBtn = document.getElementById('import-video-start');
@@ -4873,6 +4932,54 @@ public class PortalServer implements PortalReads {
         respond(ex, 200, "application/json",
             "{\"status\":\"ok\",\"file\":" + jsonStr(target.fileDisplayPrefix() + "/" + stem + "/" + stem + ".md")
             + ",\"images\":" + result.images().size() + "}");
+    }
+
+    /**
+     * Handles {@code POST /api/import/text}. Form fields: {@code path} (absolute path of the text
+     * file on this server's filesystem), {@code project}, {@code destPath}, {@code title}
+     * (optional, defaults to the title of an HTML file, else to the filename). Writes
+     * {@code <stem>/<stem>.md}, the same one-document = one-directory shape
+     * {@link #handleImportWord} writes (see {@link TextImportService}).
+     */
+    private void handleImportText(HttpExchange ex) throws IOException {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            respond(ex, 405, "text/plain", "Method Not Allowed");
+            return;
+        }
+        Map<String, String> form = parseFormBody(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        String srcPathStr = form.get("path");
+        if (srcPathStr == null || srcPathStr.isBlank()) {
+            respond(ex, 400, "application/json", "{\"error\":\"missing path\"}");
+            return;
+        }
+        Path srcPath = Path.of(srcPathStr.strip()).normalize();
+        if (!Files.isRegularFile(srcPath)) {
+            respond(ex, 404, "application/json", "{\"error\":\"file not found: " + jsonSafe(srcPathStr) + "\"}");
+            return;
+        }
+        ImportTarget target = resolveImportTarget(ex, form);
+        if (target == null) {
+            return;
+        }
+
+        String filename = srcPath.getFileName().toString();
+        TextImportService.Result result;
+        try {
+            result = TextImportService.convert(Files.readAllBytes(srcPath), filename, form.get("title"));
+        } catch (IOException e) {
+            System.err.println("Text import failed for " + filename + ": " + e.getMessage());
+            respond(ex, 400, "application/json",
+                "{\"error\":\"could not read that file: " + jsonSafe(e.getMessage()) + "\"}");
+            return;
+        }
+
+        String stem = PageRenderer.stripExtension(filename);
+        Path docDir = target.destDir().resolve(stem);
+        Files.createDirectories(docDir);
+        Files.writeString(docDir.resolve(stem + ".md"), result.markdown(), StandardCharsets.UTF_8);
+        rebuildAfterImport(target.project()).run();
+        respond(ex, 200, "application/json",
+            "{\"status\":\"ok\",\"file\":" + jsonStr(target.fileDisplayPrefix() + "/" + stem + "/" + stem + ".md") + "}");
     }
 
     /**
