@@ -169,4 +169,68 @@ class TextImportServiceTest {
             site.stop(0);
         }
     }
+
+    /** Every line of the parts, in order, is every line of the undivided document. */
+    private static void assertNothingLost(String text, java.util.List<TextMarkdown.Part> parts) {
+        assertEquals(TextMarkdown.convert(text).lines().filter(l -> !l.isBlank()).toList(),
+                parts.stream().flatMap(p -> p.markdown().lines()).filter(l -> !l.isBlank()).toList());
+    }
+
+    @Test
+    void aLongTextWithoutPageMarks_isCountedInLines_andDividedBetweenParagraphs() {
+        // Seven-line paragraphs and a blank line: line 60 and line 120 both fall inside a paragraph.
+        StringBuilder text = new StringBuilder();
+        for (int p = 1; p <= 20; p++) {
+            text.append("Paragraph ").append(p).append(" starts here and it is wrapped at the edge of \n");
+            text.append("the page, as every one of these lines is, so that it \n".repeat(5));
+            text.append("ends here.\n\n");
+        }
+        var parts = TextMarkdown.split(text.toString(), 1);
+        assertEquals(3, parts.size());
+        for (var part : parts) {
+            assertTrue(part.markdown().startsWith("Paragraph "), part.markdown());
+            assertTrue(part.markdown().endsWith("ends here.\n"), part.markdown());
+        }
+        assertTrue(parts.get(1).markdown().startsWith("Paragraph 9 "), "the first one after line 60");
+        assertNothingLost(text.toString(), parts);
+        assertEquals(1, TextMarkdown.split(text.toString(), 10).size(), "three pages stay one file");
+    }
+
+    @Test
+    void aPageMarkInsideASentence_dividesAfterThatParagraph() {
+        String text = "[[Page 7]]\n\nOne page.\n\nThis sentence runs \non to the\n\n[[Page 8]]\n\n"
+                + "next page and \nends.\n\nAnother paragraph \nfollows.\n";
+        var parts = TextMarkdown.split(text, 1);
+        assertEquals(2, parts.size());
+        assertHas(parts.get(0).markdown(), "This sentence runs on to the [[Page 8]] next page and ends.\n");
+        assertEquals("Another paragraph follows.\n", parts.get(1).markdown());
+        assertEquals("8", parts.get(1).label());
+        assertNothingLost(text, parts);
+    }
+
+    @Test
+    void aListOrATableIsNotDivided_norAHeadingCutFromItsText() {
+        String table = "NS applies to all......  Column 1.\n";
+        String text = "[[Page 1]]\n\n" + table + "\n[[Page 2]]\n\n" + table + "\nAfter the table.\n\n"
+                + "- one\n- two\n\n[[Page 3]]\n\n- three\n\nSUMMARY:\n\n[[Page 4]]\n\nThe text.\n";
+        var parts = TextMarkdown.split(text, 1);
+        assertEquals(3, parts.size());
+        assertTrue(parts.get(1).markdown().startsWith("After the table."), parts.get(1).markdown());
+        assertTrue(parts.get(1).markdown().endsWith("- three\n"), parts.get(1).markdown());
+        assertTrue(parts.get(2).markdown().startsWith("## SUMMARY"), parts.get(2).markdown());
+        assertNothingLost(text, parts);
+    }
+
+    @Test
+    void theFilesAreNamedLikeThePdfImports_andTheirTitlesTellThemApart() throws IOException {
+        var whole = TextImportService.convert(excerpt(), "2026-23529.htm", "FR");
+        var files = TextImportService.files("2026-23529", whole.title(), whole.markdown(), whole.text(), 1);
+        assertTrue(files.size() > 1);
+        String first = files.entrySet().iterator().next().getKey();
+        assertEquals("2026-23529_p001-001", first);
+        assertTrue(files.get(first).startsWith("---\ntitle: \"FR (p. "), files.get(first));
+        assertHas(files.get(first), "\nsource_text: \"2026-23529.htm\"\npages: \"");
+        assertEquals(java.util.Map.of("2026-23529", whole.markdown()), TextImportService.files(
+                "2026-23529", whole.title(), whole.markdown(), whole.text(), 1000));
+    }
 }

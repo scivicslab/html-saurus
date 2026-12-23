@@ -43,6 +43,7 @@ public class ImportTabE2E {
                 // Only the type picker and the Text import: needs no OCR server.
                 runSubTabSwitching(browser);
                 runTextImport(browser);
+                runLongTextImport(browser);
             } else if (args.length > 0 && args[0].equals("chapters")) {
                 // Only the chapter option: needs no OCR server and no model server.
                 runChapterOption(browser);
@@ -51,6 +52,7 @@ public class ImportTabE2E {
                 runSubTabSwitching(browser);
                 runWordImport(browser);
                 runTextImport(browser);
+                runLongTextImport(browser);
                 runWebImport(browser);
                 runPdfImportWithImage(browser);
                 runReloadDoesNotLoseState(browser);
@@ -162,6 +164,36 @@ public class ImportTabE2E {
                     page.waitForTimeout(100);
                 }
                 check(progressText.contains("Done:"), "progress must report success, got: " + progressText);
+            } catch (java.io.IOException e) {
+                throw new AssertionError("setup failed: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    /** The same form with a text longer than the pages per file. */
+    private static void runLongTextImport(Browser browser) {
+        withPage("X-2: a text longer than the pages per file is written as several files", browser, page -> {
+            try {
+                Path txt = Files.createTempFile("e2e-long-", ".txt");
+                Files.writeString(txt, "One paragraph on a line of its own.\n\n".repeat(100));
+                page.navigate(BASE_URL + "/");
+                page.waitForLoadState();
+                page.selectOption("#pane-menu", "import");
+                page.selectOption("#import-type", "text");
+                check(page.inputValue("#import-text-pages-per-file").equals("10"), "10 pages per file by default");
+                page.selectOption("#import-text-project", "proj1");
+                page.fill("#import-text-dest", "e2e-import-test");
+                page.fill("#import-text-title", "E2E Long Text");
+                page.fill("#import-text-pages-per-file", "2");
+                page.fill("#import-text-path", txt.toAbsolutePath().toString());
+                page.click("#import-text-start");
+                String progressText = "";
+                for (int i = 0; i < 100; i++) {
+                    progressText = page.textContent("#import-progress");
+                    if (progressText.contains("Done:") || progressText.contains("Error")) break;
+                    page.waitForTimeout(100);
+                }
+                check(progressText.contains("(2 file(s))"), "200 lines are four pages, got: " + progressText);
             } catch (java.io.IOException e) {
                 throw new AssertionError("setup failed: " + e.getMessage(), e);
             }

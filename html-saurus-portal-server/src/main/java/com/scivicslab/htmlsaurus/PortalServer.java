@@ -2280,7 +2280,8 @@ public class PortalServer implements PortalReads {
               <section class="import-panel" id="import-panel-text" hidden>
                 <p class="hint">Give the path of a plain text file on this server: a .txt, or an .htm whose
                   body is one &lt;pre&gt; block. Wrapped lines are joined into paragraphs, tables keep
-                  their columns, and it is written as one Markdown file under the chosen project's docs/.</p>
+                  their columns, and it is written as Markdown under the chosen project's docs/. A text longer than the
+                  pages per file is divided between paragraphs; a page is a [[Page N]] mark, or 60 lines.</p>
                 <div class="card">
                   <div class="field">
                     <span class="field-label">Project</span>
@@ -2298,6 +2299,10 @@ public class PortalServer implements PortalReads {
                     <span class="field-label">Text file path</span>
                     <input type="text" id="import-text-path" autocomplete="off" placeholder="/home/devteam/works/document.txt">
                   </div>
+                  <div class="field">
+                    <span class="field-label">Pages per file</span>
+                    <input type="number" id="import-text-pages-per-file" value="10" min="1">
+                  </div>
                   <div class="btn-row"><button class="btn" type="button" id="import-text-start">Convert &amp; save</button></div>
                 </div>
               </section>
@@ -2305,7 +2310,8 @@ public class PortalServer implements PortalReads {
               <section class="import-panel" id="import-panel-web" hidden>
                 <p class="hint">Give the URL of a web page. Its article text is extracted and written as
                   one Markdown file under the chosen project's docs/, and the images that text refers to
-                  are downloaded alongside it.</p>
+                  are downloaded alongside it. A page that is only preformatted text is divided like a
+                  text file when it is longer than the pages per file.</p>
                 <div class="card">
                   <div class="field">
                     <span class="field-label">Project</span>
@@ -2326,6 +2332,10 @@ public class PortalServer implements PortalReads {
                   <div class="field">
                     <span class="field-label">Page URL</span>
                     <input type="text" id="import-web-url" autocomplete="off" placeholder="https://example.com/article">
+                  </div>
+                  <div class="field">
+                    <span class="field-label">Pages per file</span>
+                    <input type="number" id="import-web-pages-per-file" value="10" min="1">
                   </div>
                   <div class="btn-row"><button class="btn" type="button" id="import-web-start">Fetch &amp; save</button></div>
                 </div>
@@ -2932,8 +2942,9 @@ public class PortalServer implements PortalReads {
                 'import-pdf-bulk-dest', 'import-pdf-bulk-backend',
                 'import-pdf-bulk-pages-per-file', 'import-pdf-bulk-path',
                 'import-word-dest', 'import-word-title', 'import-word-path',
-                'import-text-dest', 'import-text-title', 'import-text-path',
+                'import-text-dest', 'import-text-title', 'import-text-path', 'import-text-pages-per-file',
                 'import-web-dest', 'import-web-title', 'import-web-filename', 'import-web-url',
+                'import-web-pages-per-file',
                 'import-video-dest', 'import-video-title', 'import-video-filename', 'import-video-url'];
               var saved = importFormFieldStore();
               fieldIds.forEach(function(id) {
@@ -3259,6 +3270,7 @@ public class PortalServer implements PortalReads {
               body.set('path', path);
               body.set('project', importField('import-text-project'));
               body.set('destPath', importField('import-text-dest'));
+              body.set('pagesPerFile', importField('import-text-pages-per-file'));
               const title = importField('import-text-title');
               if (title) body.set('title', title);
               btn.disabled = true;
@@ -3267,7 +3279,7 @@ public class PortalServer implements PortalReads {
                 const r = await fetch(BASE + '/api/import/text', {
                   method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: body});
                 const j = await r.json();
-                progress.textContent = r.ok ? ('Done: ' + j.file) : ('Error: ' + (j.error || 'unknown'));
+                progress.textContent = r.ok ? ('Done: ' + j.file + ' (' + j.files + ' file(s))') : ('Error: ' + (j.error || 'unknown'));
               } catch (e) {
                 progress.textContent = 'Error: ' + e.message;
               }
@@ -3282,6 +3294,7 @@ public class PortalServer implements PortalReads {
               body.set('url', url);
               body.set('project', importField('import-web-project'));
               body.set('destPath', importField('import-web-dest'));
+              body.set('pagesPerFile', importField('import-web-pages-per-file'));
               const title = importField('import-web-title');
               if (title) body.set('title', title);
               const filename = importField('import-web-filename');
@@ -3293,7 +3306,7 @@ public class PortalServer implements PortalReads {
                   method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: body});
                 const j = await r.json();
                 progress.textContent = r.ok
-                  ? ('Done: ' + j.file + ' (' + j.images + ' image(s))')
+                  ? ('Done: ' + j.file + ' (' + j.files + ' file(s), ' + j.images + ' image(s))')
                   : ('Error: ' + (j.error || 'unknown'));
               } catch (e) {
                 progress.textContent = 'Error: ' + e.message;
@@ -4937,8 +4950,9 @@ public class PortalServer implements PortalReads {
     /**
      * Handles {@code POST /api/import/text}. Form fields: {@code path} (absolute path of the text
      * file on this server's filesystem), {@code project}, {@code destPath}, {@code title}
-     * (optional, defaults to the title of an HTML file, else to the filename). Writes
-     * {@code <stem>/<stem>.md}, the same one-document = one-directory shape
+     * (optional, defaults to the title of an HTML file, else to the filename) and
+     * {@code pagesPerFile} (optional, defaults to 10; a longer text becomes several documents, see
+     * {@link TextMarkdown#split}). Writes {@code <stem>/<stem>.md}, the same one-document = one-directory shape
      * {@link #handleImportWord} writes (see {@link TextImportService}).
      */
     private void handleImportText(HttpExchange ex) throws IOException {
@@ -4974,12 +4988,39 @@ public class PortalServer implements PortalReads {
         }
 
         String stem = PageRenderer.stripExtension(filename);
-        Path docDir = target.destDir().resolve(stem);
-        Files.createDirectories(docDir);
-        Files.writeString(docDir.resolve(stem + ".md"), result.markdown(), StandardCharsets.UTF_8);
+        Map<String, String> files = TextImportService.files(
+                stem, result.title(), result.markdown(), result.text(), pagesPerFile(form));
+        String first = writeDocuments(target, files);
         rebuildAfterImport(target.project()).run();
         respond(ex, 200, "application/json",
-            "{\"status\":\"ok\",\"file\":" + jsonStr(target.fileDisplayPrefix() + "/" + stem + "/" + stem + ".md") + "}");
+            "{\"status\":\"ok\",\"file\":" + jsonStr(first) + ",\"files\":" + files.size() + "}");
+    }
+
+    /** The {@code pagesPerFile} field of an import form; 10 when it is missing or not a positive number. */
+    private static int pagesPerFile(Map<String, String> form) {
+        try {
+            int n = Integer.parseInt(form.get("pagesPerFile"));
+            return n < 1 ? 10 : n;
+        } catch (NumberFormatException e) {
+            return 10;
+        }
+    }
+
+    /**
+     * Writes each document as {@code <name>/<name>.md} under the import's destination.
+     *
+     * @return the first one's path, as shown in the browser
+     */
+    private static String writeDocuments(ImportTarget target, Map<String, String> files) throws IOException {
+        String first = null;
+        for (var file : files.entrySet()) {
+            String name = file.getKey();
+            Path docDir = target.destDir().resolve(name);
+            Files.createDirectories(docDir);
+            Files.writeString(docDir.resolve(name + ".md"), file.getValue(), StandardCharsets.UTF_8);
+            if (first == null) first = target.fileDisplayPrefix() + "/" + name + "/" + name + ".md";
+        }
+        return first;
     }
 
     /**
@@ -5065,16 +5106,16 @@ public class PortalServer implements PortalReads {
         String filename = form.get("filename");
         String stem = filename == null || filename.isBlank()
                 ? WebImportService.titleToStem(result.title()) : filename.strip();
-        Path docDir = target.destDir().resolve(stem);
-        Files.createDirectories(docDir);
-        Files.writeString(docDir.resolve(stem + ".md"), result.markdown(), StandardCharsets.UTF_8);
-        for (var image : result.images().entrySet()) {
-            Files.write(docDir.resolve(image.getKey()), image.getValue());
+        Map<String, String> files = result.text() == null ? Map.of(stem, result.markdown())
+                : TextImportService.files(stem, result.title(), result.markdown(), result.text(), pagesPerFile(form));
+        String first = writeDocuments(target, files);
+        for (var image : result.images().entrySet()) {   // only a page that stays one file has any
+            Files.write(target.destDir().resolve(stem).resolve(image.getKey()), image.getValue());
         }
 
         rebuildAfterImport(target.project()).run();
         respond(ex, 200, "application/json",
-            "{\"status\":\"ok\",\"file\":" + jsonStr(target.fileDisplayPrefix() + "/" + stem + "/" + stem + ".md")
+            "{\"status\":\"ok\",\"file\":" + jsonStr(first) + ",\"files\":" + files.size()
             + ",\"images\":" + result.images().size() + "}");
     }
 

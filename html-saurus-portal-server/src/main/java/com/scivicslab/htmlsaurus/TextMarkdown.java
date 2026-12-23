@@ -47,14 +47,112 @@ final class TextMarkdown {
     /** Below this width a line was not wrapped by anything; it ends where its author ended it. */
     private static final int MIN_WRAP_WIDTH = 40;
 
+    /** How many lines make a page in a text that does not mark its pages. */
+    static final int LINES_PER_PAGE = 60;
+
+    private static final Pattern PAGE_NUMBER = Pattern.compile("\\[\\[Page (\\w+)]]");
+
+    /** One paragraph, heading, list item, table or page mark, and the source line it starts on. */
+    private record Block(String md, int line) {
+        boolean isItem() { return md.startsWith("- "); }
+        boolean isTable() { return md.startsWith("```"); }
+        boolean isPageMark() { return PAGE_MARK.matcher(md).matches(); }
+        /** Whether this only makes sense with what comes after it. */
+        boolean leadsIn() { return md.startsWith("#") || md.endsWith(":"); }
+    }
+
+    /**
+     * Some consecutive pages of a text.
+     *
+     * @param from  the first page, counted from 0
+     * @param to    the page after the last one
+     * @param label the pages as the text itself numbers them, such as {@code 74969-74978}
+     */
+    record Part(int from, int to, String label, String markdown) {}
+
     /** Returns {@code text} as Markdown, without frontmatter. */
     static String convert(String text) {
+        return join(blocks(normalize(text)));
+    }
+
+    /**
+     * Converts {@code text} and divides it into parts of about {@code pagesPerPart} pages. A page
+     * starts at a {@code [[Page N]]} mark, or every {@link #LINES_PER_PAGE} lines in a text without
+     * such marks.
+     *
+     * <p>A page rarely ends where a paragraph does, so a page only says roughly where to divide. The
+     * place itself is always between two paragraphs, and never inside a list or a table, or right
+     * after a heading or a line that ends with a colon.
+     */
+    static List<Part> split(String text, int pagesPerPart) {
         List<String> lines = normalize(text);
+        List<Block> blocks = blocks(lines);
+        List<Integer> starts = new ArrayList<>();   // the block each page starts at
+        List<String> numbers = new ArrayList<>();
+        for (int b = 0; b < blocks.size(); b++) {
+            if (blocks.get(b).isTable()) continue;
+            Matcher mark = PAGE_NUMBER.matcher(blocks.get(b).md());
+            while (mark.find()) {
+                starts.add(blocks.get(b).isPageMark() ? b : b + 1);
+                numbers.add(mark.group(1));
+            }
+        }
+        if (starts.size() < 2) {
+            starts.clear();
+            numbers.clear();
+            for (int b = 0; b < blocks.size(); b++) {
+                while (blocks.get(b).line() >= starts.size() * LINES_PER_PAGE) {
+                    starts.add(b);
+                    numbers.add(String.valueOf(starts.size()));
+                }
+            }
+        }
+        int pages = starts.size();
+        List<Part> parts = new ArrayList<>();
+        int fromPage = 0;
+        int fromBlock = 0;
+        for (int page = pagesPerPart; page < pages; page += pagesPerPart) {
+            int cut = cutNear(blocks, starts.get(page));
+            if (cut <= fromBlock || cut >= blocks.size()) continue;
+            parts.add(part(blocks.subList(fromBlock, cut), fromPage, page, numbers));
+            fromPage = page;
+            fromBlock = cut;
+        }
+        parts.add(part(blocks.subList(fromBlock, blocks.size()), fromPage, pages, numbers));
+        return parts;
+    }
+
+    private static Part part(List<Block> blocks, int from, int to, List<String> numbers) {
+        String label = numbers.isEmpty() ? ""
+                : to - from == 1 ? numbers.get(from) : numbers.get(from) + "-" + numbers.get(to - 1);
+        return new Part(from, to, label, join(blocks));
+    }
+
+    /** The block nearest to {@code b} that the text can be divided in front of. */
+    private static int cutNear(List<Block> blocks, int b) {
+        while (b < blocks.size() && isInside(blocks, b)) b++;
+        while (b > 0 && b < blocks.size() && blocks.get(b - 1).leadsIn()) b--;
+        return b;
+    }
+
+    /** Whether one list or one table goes on across the front of {@code b}, page marks aside. */
+    private static boolean isInside(List<Block> blocks, int b) {
+        int before = b - 1;
+        while (before >= 0 && blocks.get(before).isPageMark()) before--;
+        int after = b;
+        while (after < blocks.size() && blocks.get(after).isPageMark()) after++;
+        if (before < 0 || after >= blocks.size()) return false;
+        Block x = blocks.get(before);
+        Block y = blocks.get(after);
+        return x.isItem() && y.isItem() || x.isTable() && y.isTable();
+    }
+
+    private static List<Block> blocks(List<String> lines) {
         boolean marksWraps = marksWraps(lines);
         if (marksWraps) {
             lines = inlinePageMarks(lines);
         }
-        List<String> out = new ArrayList<>();
+        List<Block> out = new ArrayList<>();
         int i = 0;
         while (i < lines.size()) {
             if (lines.get(i).isBlank()) {
@@ -74,20 +172,24 @@ final class TextMarkdown {
                     end = nextEnd;
                     next = nextEnd;
                 }
-                out.add(fenced(lines.subList(i, end)));
+                out.add(new Block(fenced(lines.subList(i, end)), i));
             } else {
-                addProse(lines.subList(i, end), marksWraps, out);
+                addProse(lines.subList(i, end), i, marksWraps, out);
             }
             i = end;
         }
+        return out;
+    }
+
+    private static String join(List<Block> out) {
         StringBuilder md = new StringBuilder();
         for (int k = 0; k < out.size(); k++) {
             if (k > 0) {
                 // Neighbouring list items stay one list.
-                boolean sameList = out.get(k).startsWith("- ") && out.get(k - 1).startsWith("- ");
+                boolean sameList = out.get(k).isItem() && out.get(k - 1).isItem();
                 md.append(sameList ? "\n" : "\n\n");
             }
-            md.append(out.get(k));
+            md.append(out.get(k).md());
         }
         return md.isEmpty() ? "" : md.append('\n').toString();
     }
@@ -199,12 +301,13 @@ final class TextMarkdown {
     }
 
     /** Splits one run of non-blank lines into its paragraphs and adds each to {@code out}. */
-    private static void addProse(List<String> block, boolean marksWraps, List<String> out) {
+    private static void addProse(List<String> block, int firstLine, boolean marksWraps, List<Block> out) {
         int width = MIN_WRAP_WIDTH;
         for (String line : block) width = Math.max(width, line.stripTrailing().length());
 
         List<String> paragraphs = new ArrayList<>();
         List<Boolean> indented = new ArrayList<>();
+        List<Integer> starts = new ArrayList<>();
         StringBuilder current = null;
         boolean inItem = false;
         for (int i = 0; i < block.size(); i++) {
@@ -219,6 +322,7 @@ final class TextMarkdown {
                 if (current != null) paragraphs.add(current.toString());
                 current = new StringBuilder(body);
                 indented.add(indent(line) > 0);
+                starts.add(firstLine + i);
                 inItem = item;
             } else {
                 current.append(joint(block.get(i - 1), body)).append(body);
@@ -228,7 +332,7 @@ final class TextMarkdown {
 
         for (int i = 0; i < paragraphs.size(); i++) {
             addParagraph(paragraphs.get(i).replaceAll(" {2,}", " "),
-                    indented.get(i), paragraphs.size() == 1, out);
+                    indented.get(i), paragraphs.size() == 1, starts.get(i), out);
         }
     }
 
@@ -266,32 +370,32 @@ final class TextMarkdown {
         return c >= '\u3000' && c <= '\u9FFF' || c >= '\uF900' && c <= '\uFAFF' || c >= '\uFF00' && c <= '\uFFEF';
     }
 
-    private static void addParagraph(String text, boolean indented, boolean alone, List<String> out) {
+    private static void addParagraph(String text, boolean indented, boolean alone, int line, List<Block> out) {
         if (RULE.matcher(text).matches()) {
-            out.add("---");
+            out.add(new Block("---", line));
             return;
         }
         Matcher item = ITEM.matcher(text);
         if (item.lookingAt()) {
-            out.add("- " + escape(text.substring(item.end())));
+            out.add(new Block("- " + escape(text.substring(item.end())), line));
             return;
         }
         if (!indented) {
             Matcher label = LABEL.matcher(text);
             if (label.matches()) {
-                out.add("## " + label.group(1));
+                out.add(new Block("## " + label.group(1), line));
                 if (label.group(2) != null && !label.group(2).isBlank()) {
-                    out.add(escape(label.group(2).strip()));
+                    out.add(new Block(escape(label.group(2).strip()), line));
                 }
                 return;
             }
             int level = alone && text.length() <= MAX_HEADING_LENGTH ? headingLevel(text) : 0;
             if (level > 0) {
-                out.add("#".repeat(level) + " " + escape(text));
+                out.add(new Block("#".repeat(level) + " " + escape(text), line));
                 return;
             }
         }
-        out.add(escape(text));
+        out.add(new Block(escape(text), line));
     }
 
     private static int headingLevel(String text) {

@@ -11,7 +11,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -27,8 +29,34 @@ final class TextImportService {
     private static final Pattern HTML_START =
             Pattern.compile("^\\uFEFF?\\s*<(?:!doctype\\s+html|html|head|body|pre)\\b", Pattern.CASE_INSENSITIVE);
 
-    /** The finished document, and the title it was given. */
-    record Result(String title, String markdown) {}
+    /** The finished document, the title it was given, and the text it was made from. */
+    record Result(String title, String markdown, String text) {}
+
+    /**
+     * The files one text is written to, by name without extension: the whole document as
+     * {@code stem}, or, when it is longer than {@code pagesPerFile} pages, one file per that many
+     * pages, named as the PDF import names them.
+     *
+     * @param title the title; a file that holds some of the pages has them added to it
+     * @param whole the document as one file, frontmatter included
+     * @param text  the plain text {@code whole} was made from
+     */
+    static Map<String, String> files(String stem, String title, String whole, String text, int pagesPerFile) {
+        List<TextMarkdown.Part> parts = TextMarkdown.split(text, pagesPerFile);
+        if (parts.size() == 1) return Map.of(stem, whole);
+        String source = whole.lines().filter(l -> l.startsWith("source_")).findFirst().orElseThrow();
+        Map<String, String> files = new LinkedHashMap<>();
+        for (TextMarkdown.Part part : parts) {
+            String name = PageRenderer.stripExtension(PdfImportService.batchFilename(stem, part.from(), part.to()));
+            files.put(name, "---\n"
+                    + "title: " + yamlQuote(title + " (p. " + part.label() + ")") + "\n"
+                    + source + "\n"
+                    + "pages: " + yamlQuote(part.label()) + "\n"
+                    + "---\n\n"
+                    + part.markdown());
+        }
+        return files;
+    }
 
     /**
      * Converts {@code bytes} to Markdown with YAML frontmatter.
@@ -59,7 +87,7 @@ final class TextImportService {
                 + "title: " + yamlQuote(title) + "\n"
                 + "source_text: " + yamlQuote(sourceFilename) + "\n"
                 + "---\n\n"
-                + TextMarkdown.convert(text));
+                + TextMarkdown.convert(text), text);
     }
 
     /**
