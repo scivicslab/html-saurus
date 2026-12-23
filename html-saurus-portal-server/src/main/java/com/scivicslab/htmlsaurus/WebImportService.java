@@ -63,11 +63,19 @@ final class WebImportService {
      * references. Each image is keyed by the placeholder name used in the Markdown
      * ({@code img1}, {@code img2}, ...) and valued by the absolute URL to download it from —
      * the real extension is only known once the server answers, so {@link #fetch} renames.
+     * {@code text} is the text of a page that is nothing but preformatted text, else {@code null}.
      */
-    record Extracted(String title, String markdown, Map<String, String> imageUrls) {}
+    record Extracted(String title, String markdown, Map<String, String> imageUrls, String text) {
+        Extracted(String title, String markdown, Map<String, String> imageUrls) {
+            this(title, markdown, imageUrls, null);
+        }
+    }
 
-    /** A finished import: the Markdown to write, and the image files to write beside it. */
-    record Result(String title, String markdown, Map<String, byte[]> images) {}
+    /**
+     * A finished import: the Markdown to write, and the image files to write beside it. {@code text}
+     * is the page's text when it is nothing but preformatted text, else {@code null}.
+     */
+    record Result(String title, String markdown, Map<String, byte[]> images, String text) {}
 
     /**
      * Parses one already-fetched page. {@code baseUri} is the URL the HTML came from, used to
@@ -98,7 +106,7 @@ final class WebImportService {
         // A page that is one <pre> is a plain text file served as HTML. It has no element to walk.
         String preformatted = TextImportService.preformattedText(root);
         if (preformatted != null) {
-            return new Extracted(title.strip(), TextMarkdown.convert(preformatted), Map.of());
+            return new Extracted(title.strip(), TextMarkdown.convert(preformatted), Map.of(), preformatted);
         }
 
         // Headings, paragraphs and images in document order: a Markdown document in html-saurus is
@@ -190,7 +198,7 @@ final class WebImportService {
             images.put(named, got.bytes());
             markdown = markdown.replace("(" + placeholder + ")", "(" + named + ")");
         }
-        return new Result(title, assembleDocument(markdown, url, title), images);
+        return new Result(title, assembleDocument(markdown, url, title), images, extracted.text());
     }
 
     /** Joins the body with YAML frontmatter naming the page this document was imported from. */
