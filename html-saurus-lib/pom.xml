@@ -49,6 +49,12 @@
             </exclusions>
         </dependency>
 
+        <!-- Reads html-saurus.yaml (SiteYaml) -->
+        <dependency>
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
+        </dependency>
+
         <!-- Reads the <table> elements of a built page to decide its print orientation (PrintWidthEstimator) -->
         <dependency>
             <groupId>org.jsoup</groupId>

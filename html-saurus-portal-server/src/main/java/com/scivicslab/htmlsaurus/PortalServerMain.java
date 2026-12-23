@@ -65,7 +65,7 @@ public final class PortalServerMain {
                 .longOpt("dir")
                 .hasArg(true)
                 .argName("dir")
-                .desc("The directory to scan for Docusaurus projects.")
+                .desc("The directory to scan for projects: directories with docs/ and a docusaurus.config.ts/js or html-saurus.yaml.")
                 .required(true)
                 .build());
 
@@ -137,7 +137,7 @@ public final class PortalServerMain {
             // Still start the (empty) portal so the port binds and the process stays up for the
             // supervisor (AI workspace marks the tool Failed if the port never opens). Projects
             // added under worksDir later appear on restart.
-            System.err.println("No Docusaurus projects found under " + worksDir);
+            System.err.println("No projects found under " + worksDir);
         }
 
         for (Path p : projects) {

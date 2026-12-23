@@ -1,3 +1,14 @@
+# `docs/`、`i18n/`、`html-saurus.yaml` だけのプロジェクト（2026-12-23）
+
+- [x] Docusaurus の設定ファイルがあればそれを読み、無いときだけ `html-saurus.yaml` を読む（`SiteYaml`）
+- [x] ポータルのプロジェクト検出、サイト名、ロゴ、言語、navbar
+- [x] 雛形 `examples/minimal/` と `README.md`
+- [x] 全テスト: lib 365、build-only 4、production-server 55、portal-server 429、失敗 0。`html-saurus.yaml` を読まない状態に戻すと `SiteYamlTest` の 6 件中 4 件が失敗する
+- [x] `doc_Infra001` の複製を二つの設定で生成し、246 ファイルを比べた。違いはロゴの `alt`（"My Site Logo" と空）とフィードの生成時刻だけ
+- [x] 雛形と、`docs/` に 3 ファイルを置いた比較用プロジェクトをポータルで表示した
+
+---
+
 # 長い Text をページで分ける（2026-12-23）
 
 - [x] Import の Text と Web に `Pages per file`（初期値 10）。Web は本文が `<pre>` だけのページが対象

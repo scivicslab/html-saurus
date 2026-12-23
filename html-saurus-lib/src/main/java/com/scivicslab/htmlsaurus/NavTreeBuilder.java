@@ -63,6 +63,17 @@ class NavTreeBuilder {
     }
 
     /**
+     * The labels of a project's navbar as its pages show it, for a project configured by
+     * {@code html-saurus.yaml}: the sections named there, or every section of {@code docs/}.
+     */
+    static List<String> navbarLabels(Path projectDir) throws IOException {
+        SiteYaml yaml = SiteYaml.read(projectDir);
+        String locale = yaml == null || yaml.locales().isEmpty() ? null : yaml.locales().get(0);
+        return new NavTreeBuilder(projectDir.resolve("docs"), new MarkdownConverter(), locale, locale, null)
+                .build().children().stream().filter(SiteNode::isDir).map(SiteNode::label).toList();
+    }
+
+    /**
      * Walks up from docsDir to find the Docusaurus project root — the nearest ancestor
      * containing a {@code docs/} subdirectory. Handles alternate-locale builds where
      * docsDir is deep inside {@code i18n/<locale>/docusaurus-plugin-content-docs/current}.
@@ -92,13 +103,18 @@ class NavTreeBuilder {
 
     /**
      * Reorders top-level navbar sections according to the order defined in
-     * {@code docusaurus.config.ts} (or {@code .js}). Falls back to the original
+     * {@code docusaurus.config.ts} (or {@code .js}), or in {@code html-saurus.yaml} for a project
+     * that has neither. Falls back to the original
      * order when the config files are absent or unparseable.
      */
     private SiteNode reorderFromDocusaurusConfig(SiteNode root) {
         Path configFile = resolveFirst(projectRoot, "docusaurus.config.ts", "docusaurus.config.js");
         Path sidebarsFile = resolveFirst(projectRoot, "sidebars.ts", "sidebars.js");
-        if (configFile == null || sidebarsFile == null) return root;
+        if (configFile == null) {
+            SiteYaml yaml = SiteYaml.read(projectRoot);
+            return yaml == null ? root : reorderFromYaml(root, yaml);
+        }
+        if (sidebarsFile == null) return root;
 
         try {
             String configContent = Files.readString(configFile);
@@ -147,69 +163,92 @@ class NavTreeBuilder {
                     dirNameToLabel.put(item.dirName(), item.label());
                 }
             }
-            if (orderedDirNames.isEmpty()) return root;
-
-            // Map children by directory name (first path segment of href)
-            Map<String, SiteNode> childByDirName = new LinkedHashMap<>();
-            List<SiteNode> unmatchedChildren = new ArrayList<>();
-            for (SiteNode child : root.children()) {
-                String dirName = SiteBuilder.dirNameForSection(child);
-                if (!dirName.isEmpty()) {
-                    childByDirName.put(dirName, child);
-                } else {
-                    unmatchedChildren.add(child);
-                }
-            }
-
-            // Load translated navbar labels from i18n/<locale>/docusaurus-theme-classic/navbar.json.
-            // Applied for all locales: default locale configs often use English labels in
-            // docusaurus.config.ts while the actual display labels live in navbar.json.
-            if (currentLocale != null) {
-                Path navbarJson = projectRoot.resolve(
-                    "i18n/" + currentLocale + "/docusaurus-theme-classic/navbar.json");
-                if (Files.exists(navbarJson)) {
-                    try {
-                        String navbarContent = Files.readString(navbarJson);
-                        var nm = NAVBAR_LABEL_PAT.matcher(navbarContent);
-                        while (nm.find()) {
-                            String originalLabel = nm.group(1);
-                            String translatedLabel = nm.group(2);
-                            // Find which dirName has this original label and update it
-                            for (String dirName : orderedDirNames) {
-                                if (originalLabel.equals(dirNameToLabel.get(dirName))) {
-                                    dirNameToLabel.put(dirName, translatedLabel);
-                                }
-                            }
-                        }
-                    } catch (IOException ignored) {}
-                }
-            }
-
-            // Reorder and apply labels from docusaurus config
-            List<SiteNode> reordered = new ArrayList<>();
-            for (String dirName : orderedDirNames) {
-                SiteNode child = childByDirName.remove(dirName);
-                if (child != null) {
-                    String newLabel = dirNameToLabel.get(dirName);
-                    if (newLabel != null && !newLabel.equals(child.label())) {
-                        child = new SiteNode(newLabel, child.href(), child.isDir(), child.children(), child.catLink());
-                    }
-                    reordered.add(child);
-                }
-            }
-            // The navbar item SET comes from the config navbar (like Docusaurus), not from the
-            // docs/ directory listing. Docs sections that have no config navbar item are therefore
-            // NOT added here: they are dropped from the nav tree (their pages still build, but are
-            // not shown in the navbar/sidebar), so the rendered navbar matches the config — and the
-            // portal row (which reads the same config) matches the rendered navbar.
-            // childByDirName still holds the unmatched (config-absent) docs sections; intentionally
-            // not appended. unmatchedChildren are nodes with no directory name (edge cases); keep them.
-            reordered.addAll(unmatchedChildren);
-
-            return new SiteNode(root.label(), root.href(), root.isDir(), reordered, root.catLink());
+            return applyNavbar(root, orderedDirNames, dirNameToLabel);
         } catch (IOException e) {
             return root;
         }
+    }
+
+    /** The same reordering for a project whose navbar is stated in {@code html-saurus.yaml}. */
+    private SiteNode reorderFromYaml(SiteNode root, SiteYaml yaml) {
+        List<String> orderedDirNames = new ArrayList<>();
+        Map<String, String> dirNameToLabel = new HashMap<>();
+        for (SiteYaml.NavItem item : yaml.navItems()) {
+            String dir = SiteBuilder.stripNumericPrefix(item.dir());
+            if (!orderedDirNames.contains(dir)) {
+                orderedDirNames.add(dir);
+                dirNameToLabel.put(dir, item.label());
+            }
+        }
+        return applyNavbar(root, orderedDirNames, dirNameToLabel);
+    }
+
+    /**
+     * Keeps the named sections, in the given order and under the given labels; a section whose
+     * label is null keeps its own. No names at all leaves the tree as it is.
+     */
+    private SiteNode applyNavbar(SiteNode root, List<String> orderedDirNames,
+                                 Map<String, String> dirNameToLabel) {
+        if (orderedDirNames.isEmpty()) return root;
+
+        // Map children by directory name (first path segment of href)
+        Map<String, SiteNode> childByDirName = new LinkedHashMap<>();
+        List<SiteNode> unmatchedChildren = new ArrayList<>();
+        for (SiteNode child : root.children()) {
+            String dirName = SiteBuilder.dirNameForSection(child);
+            if (!dirName.isEmpty()) {
+                childByDirName.put(dirName, child);
+            } else {
+                unmatchedChildren.add(child);
+            }
+        }
+
+        // Load translated navbar labels from i18n/<locale>/docusaurus-theme-classic/navbar.json.
+        // Applied for all locales: default locale configs often use English labels in
+        // docusaurus.config.ts while the actual display labels live in navbar.json.
+        if (currentLocale != null) {
+            Path navbarJson = projectRoot.resolve(
+                "i18n/" + currentLocale + "/docusaurus-theme-classic/navbar.json");
+            if (Files.exists(navbarJson)) {
+                try {
+                    String navbarContent = Files.readString(navbarJson);
+                    var nm = NAVBAR_LABEL_PAT.matcher(navbarContent);
+                    while (nm.find()) {
+                        String originalLabel = nm.group(1);
+                        String translatedLabel = nm.group(2);
+                        // Find which dirName has this original label and update it
+                        for (String dirName : orderedDirNames) {
+                            if (originalLabel.equals(dirNameToLabel.get(dirName))) {
+                                dirNameToLabel.put(dirName, translatedLabel);
+                            }
+                        }
+                    }
+                } catch (IOException ignored) {}
+            }
+        }
+
+        // Reorder and apply labels from docusaurus config
+        List<SiteNode> reordered = new ArrayList<>();
+        for (String dirName : orderedDirNames) {
+            SiteNode child = childByDirName.remove(dirName);
+            if (child != null) {
+                String newLabel = dirNameToLabel.get(dirName);
+                if (newLabel != null && !newLabel.equals(child.label())) {
+                    child = new SiteNode(newLabel, child.href(), child.isDir(), child.children(), child.catLink());
+                }
+                reordered.add(child);
+            }
+        }
+        // The navbar item SET comes from the config navbar (like Docusaurus), not from the
+        // docs/ directory listing. Docs sections that have no config navbar item are therefore
+        // NOT added here: they are dropped from the nav tree (their pages still build, but are
+        // not shown in the navbar/sidebar), so the rendered navbar matches the config — and the
+        // portal row (which reads the same config) matches the rendered navbar.
+        // childByDirName still holds the unmatched (config-absent) docs sections; intentionally
+        // not appended. unmatchedChildren are nodes with no directory name (edge cases); keep them.
+        reordered.addAll(unmatchedChildren);
+
+        return new SiteNode(root.label(), root.href(), root.isDir(), reordered, root.catLink());
     }
 
     /** Returns the first existing file from the given candidates, or {@code null}. */
