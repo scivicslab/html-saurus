@@ -5,7 +5,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * Reads Docusaurus project configuration files (docusaurus.config.ts/js, i18n JSON, etc.)
+ * Reads a project's configuration files (docusaurus.config.ts/js, i18n JSON, etc., or
+ * {@link SiteYaml html-saurus.yaml} where there is no docusaurus.config)
  * and returns derived values used by SiteBuilder during initialization.
  */
 class ConfigReader {
@@ -29,6 +30,9 @@ class ConfigReader {
      *   <li>{@code navbar.primaryItems} in {@code html-saurus.properties}.</li>
      * </ol>
      *
+     * A project without {@code docusaurus.config.ts/js} states the site name, favicon, logo, site
+     * URL and {@code navbar.primaryItems} in {@code html-saurus.yaml} instead.
+     *
      * Items 2 to 5 also honour a locale-specific variant, e.g. {@code html-saurus-footer.en.html}.
      * A project that states none of this still builds: every value has a default or is null.
      */
@@ -44,6 +48,16 @@ class ConfigReader {
     private static ProjectConfig.DocusaurusSettings readDocusaurusSettings(
             Path projectRoot, String currentLocale, String fallbackSiteName) {
         String configSiteName = readSiteNameFromConfig(projectRoot, currentLocale);
+        SiteYaml yaml = SiteYaml.read(projectRoot);
+        if (yaml != null) {
+            return new ProjectConfig.DocusaurusSettings(
+                    configSiteName != null ? configSiteName
+                            : yaml.title() != null ? yaml.title() : fallbackSiteName,
+                    yaml.logo() == null ? null : dataUrl(projectRoot.resolve(yaml.logo()), "image/png"),
+                    "",
+                    yaml.favicon() == null ? null : dataUrl(projectRoot.resolve(yaml.favicon()), "image/x-icon"),
+                    yaml.url() == null ? null : yaml.url().replaceAll("/+$", ""));
+        }
         String[] logoInfo = readLogoInfo(projectRoot);
         return new ProjectConfig.DocusaurusSettings(
                 configSiteName != null ? configSiteName : fallbackSiteName,
@@ -67,8 +81,12 @@ class ConfigReader {
                 readLocalized(projectRoot, "html-saurus-toc-footer.html", currentLocale));
     }
 
-    /** Reads what {@code html-saurus.properties} states. */
+    /** Reads what {@code html-saurus.properties}, or {@code html-saurus.yaml}, states. */
     private static ProjectConfig.HtmlSaurusSettings readHtmlSaurusSettings(Path projectRoot) {
+        SiteYaml yaml = SiteYaml.read(projectRoot);
+        if (yaml != null && yaml.primaryItems() != null) {
+            return new ProjectConfig.HtmlSaurusSettings(yaml.primaryItems());
+        }
         return new ProjectConfig.HtmlSaurusSettings(readNavPrimaryItems(projectRoot));
     }
 
@@ -124,19 +142,27 @@ class ConfigReader {
                     .compile("favicon:\\s*['\"]([^'\"]+)['\"]")
                     .matcher(content);
                 if (!m.find()) continue;
-                Path faviconFile = projectRoot.resolve("static").resolve(m.group(1));
-                if (!Files.exists(faviconFile)) continue;
-                byte[] bytes = Files.readAllBytes(faviconFile);
-                String base64 = java.util.Base64.getEncoder().encodeToString(bytes);
-                String ext = faviconFile.getFileName().toString().toLowerCase();
-                String mime = ext.endsWith(".svg") ? "image/svg+xml"
-                            : ext.endsWith(".png") ? "image/png"
-                            : ext.endsWith(".jpg") || ext.endsWith(".jpeg") ? "image/jpeg"
-                            : "image/x-icon";
-                return "data:" + mime + ";base64," + base64;
+                String url = dataUrl(projectRoot.resolve("static").resolve(m.group(1)), "image/x-icon");
+                if (url != null) return url;
             } catch (IOException ignored) {}
         }
         return null;
+    }
+
+    /** An image file as a {@code data:} URL, or null if it cannot be read. */
+    private static String dataUrl(Path image, String defaultMime) {
+        if (!Files.isRegularFile(image)) return null;
+        String name = image.getFileName().toString().toLowerCase();
+        String mime = name.endsWith(".svg") ? "image/svg+xml"
+                    : name.endsWith(".png") ? "image/png"
+                    : name.endsWith(".jpg") || name.endsWith(".jpeg") ? "image/jpeg"
+                    : defaultMime;
+        try {
+            return "data:" + mime + ";base64,"
+                    + java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(image));
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /**
@@ -161,16 +187,8 @@ class ConfigReader {
                 String src = srcM.group(1);
                 var altM = java.util.regex.Pattern.compile("alt:\\s*['\"]([^'\"]+)['\"]").matcher(block);
                 String alt = altM.find() ? altM.group(1) : "";
-                Path imgFile = projectRoot.resolve("static").resolve(src);
-                if (!Files.exists(imgFile)) continue;
-                byte[] bytes = Files.readAllBytes(imgFile);
-                String base64 = java.util.Base64.getEncoder().encodeToString(bytes);
-                String ext = imgFile.getFileName().toString().toLowerCase();
-                String mime = ext.endsWith(".svg") ? "image/svg+xml"
-                            : ext.endsWith(".png") ? "image/png"
-                            : ext.endsWith(".jpg") || ext.endsWith(".jpeg") ? "image/jpeg"
-                            : "image/png";
-                return new String[]{"data:" + mime + ";base64," + base64, alt};
+                String url = dataUrl(projectRoot.resolve("static").resolve(src), "image/png");
+                if (url != null) return new String[]{url, alt};
             } catch (IOException ignored) {}
         }
         return new String[]{null, ""};

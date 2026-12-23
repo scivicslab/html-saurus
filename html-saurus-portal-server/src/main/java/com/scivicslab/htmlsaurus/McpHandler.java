@@ -331,7 +331,7 @@ class McpHandler {
                 """
                 {"type":"object","properties":{},"required":[]}"""),
             toolDef("navbar-labels",
-                "Read a project's Docusaurus navbar labels, re-read live from its docusaurus.config.ts. Portal mode only.",
+                "Read a project's navbar labels, re-read live from its docusaurus.config.ts/js or html-saurus.yaml. Portal mode only.",
                 """
                 {"type":"object","properties":{"project":{"type":"string","description":"Project name"}},"required":["project"]}"""),
             toolDef("translate",

@@ -36,6 +36,20 @@ html-saurus reads your existing Docusaurus project without any modifications:
 - Frontmatter `id:` and `title:` fields are respected
 - Admonitions: `:::note`, `:::tip`, `:::info`, `:::warning`, `:::danger`
 
+## Projects without Docusaurus
+
+A project does not have to be a Docusaurus project. A directory with `docs/` and an `html-saurus.yaml` is enough, and the file may be empty:
+
+```
+my-notes/
+  html-saurus.yaml      # title: My notes
+  docs/
+    010_First.md
+    020_Second.md
+```
+
+`examples/minimal/` is such a project; copy it to start a new one. The keys are listed under [`html-saurus.yaml`](#html-saurusyaml).
+
 ## Requirements
 
 - Java 17 or later
@@ -87,7 +101,7 @@ java -jar html-saurus.jar --serve --watch
 
 ### 3. Portal mode — serve multiple Docusaurus projects at once
 
-Portal mode scans a root directory for all Docusaurus projects (any subdirectory containing `docs/` and `docusaurus.config.js` or `docusaurus.config.ts`) and serves them together under a single server with a project index page.
+Portal mode scans a root directory for all Docusaurus projects (any subdirectory containing `docs/` and one of `docusaurus.config.ts`, `docusaurus.config.js` or `html-saurus.yaml`) and serves them together under a single server with a project index page.
 
 ```bash
 # Run from the parent directory that contains multiple Docusaurus projects
@@ -168,6 +182,33 @@ html-saurus reads several Docusaurus project files automatically. None of them a
 | `i18n.locales` | 利用可能なロケール一覧（言語切り替え UI） |
 
 `docusaurus.config.ts` が存在しない場合、サイト名はプロジェクトディレクトリ名、ナビバー順序はファイルシステム順にフォールバックする。
+
+### `html-saurus.yaml`
+
+`docusaurus.config.ts` も `docusaurus.config.js` もないプロジェクトの設定ファイル。どちらかがあれば、このファイルは読まない。どの項目も省略でき、空のファイルでもよい。
+
+| Key | Used for | 省いたとき |
+|-----|----------|------------|
+| `title` | サイト名 | ディレクトリ名 |
+| `url` | サイトの公開 URL。`sitemap.xml`・`rss.xml`・`feed.json` の生成に使用 | これらのファイルを生成しない |
+| `favicon` | ファビコン画像。`html-saurus.yaml` からの相対パス | ファビコンなし |
+| `logo` | ナビバーのロゴ画像。`html-saurus.yaml` からの相対パス | ロゴなし |
+| `locales` | ロケール一覧。先頭がデフォルトロケール | ロケールを分けない |
+| `navbar.items` | ナビバーに出す `docs/` 直下のディレクトリ。書いた順に並び、書かないディレクトリは出さない | すべてを名前順に出す |
+| `navbar.primaryItems` | ナビバーに直接並べる数。残りは More に入る。`0` なら全部並べる | `4` |
+
+```yaml
+title: My notes
+url: https://example.com
+favicon: static/img/favicon.png
+logo: static/img/logo.png
+locales: [ja, en]
+navbar:
+  primaryItems: 0
+  items:
+    - {dir: 010_Guide, label: ガイド}
+    - Reference            # same as {dir: Reference}
+```
 
 ### `sidebars.ts` / `sidebars.js`
 

@@ -311,7 +311,7 @@ public final class BuildOnlyMain {
                 return;
             }
             if (projects.isEmpty()) {
-                System.err.println("No Docusaurus projects found under " + dir);
+                System.err.println("No projects found under " + dir);
                 System.exit(1);
                 return;
             }

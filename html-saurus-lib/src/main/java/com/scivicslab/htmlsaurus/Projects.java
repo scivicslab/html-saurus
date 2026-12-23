@@ -18,12 +18,12 @@ public final class Projects {
     private Projects() {}
 
     /**
-     * Discovers Docusaurus projects under the given directory.
-     * A directory is considered a Docusaurus project if it contains both a {@code docs/}
-     * subdirectory and a {@code docusaurus.config.js} or {@code docusaurus.config.ts} file.
+     * Discovers projects under the given directory.
+     * A directory is a project if it contains a {@code docs/} subdirectory and a settings file:
+     * {@code docusaurus.config.ts}, {@code docusaurus.config.js} or {@code html-saurus.yaml}.
      *
      * @param worksDir the parent directory to scan
-     * @return sorted list of paths to detected Docusaurus project directories
+     * @return sorted list of paths to detected project directories
      * @throws IOException if the directory cannot be listed
      */
     public static List<Path> findProjects(Path worksDir) throws IOException {
@@ -31,8 +31,8 @@ public final class Projects {
         try (var stream = Files.list(worksDir)) {
             stream.filter(Files::isDirectory)
                   .filter(p -> Files.isDirectory(p.resolve("docs"))
-                            && (Files.exists(p.resolve("docusaurus.config.js"))
-                             || Files.exists(p.resolve("docusaurus.config.ts"))))
+                            && (docusaurusConfig(p) != null
+                             || Files.isRegularFile(p.resolve(SiteYaml.FILE_NAME))))
                   .sorted()
                   .forEach(result::add);
         }
@@ -40,17 +40,29 @@ public final class Projects {
     }
 
     /**
-     * Reads i18n configuration from {@code docusaurus.config.ts} or {@code .js}.
+     * The project's {@code docusaurus.config.ts} or {@code .js}, or null if it has neither. Where
+     * there is one, it is the project's configuration and {@code html-saurus.yaml} is not read.
+     */
+    static Path docusaurusConfig(Path projectDir) {
+        for (String name : new String[]{"docusaurus.config.ts", "docusaurus.config.js"}) {
+            Path p = projectDir.resolve(name);
+            if (Files.exists(p)) return p;
+        }
+        return null;
+    }
+
+    /**
+     * Reads i18n configuration from {@code docusaurus.config.ts} or {@code .js}, or from
+     * {@code locales} in {@code html-saurus.yaml} if the project has neither.
      * Returns an array where index 0 is the defaultLocale and subsequent entries are
      * alternate locales. Returns an empty array if no i18n config is found.
      */
     public static String[] readI18nConfig(Path projectDir) {
-        Path config = null;
-        for (String name : new String[]{"docusaurus.config.ts", "docusaurus.config.js"}) {
-            Path p = projectDir.resolve(name);
-            if (Files.exists(p)) { config = p; break; }
+        Path config = docusaurusConfig(projectDir);
+        if (config == null) {
+            SiteYaml yaml = SiteYaml.read(projectDir);
+            return yaml == null ? new String[0] : yaml.locales().toArray(new String[0]);
         }
-        if (config == null) return new String[0];
         try {
             String content = Files.readString(config);
             var defM = java.util.regex.Pattern.compile("defaultLocale:\\s*['\"]([^'\"]+)['\"]")

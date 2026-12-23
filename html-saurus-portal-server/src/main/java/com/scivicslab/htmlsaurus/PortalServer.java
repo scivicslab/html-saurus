@@ -5532,17 +5532,17 @@ public class PortalServer implements PortalReads {
     private String contentType(String path) { return HttpUtils.contentType(path); }
 
     /**
-     * Reads the Docusaurus configuration file and extracts left-positioned navbar labels.
+     * Reads the Docusaurus configuration file and extracts left-positioned navbar labels, or takes
+     * them from the navigation tree if the project is configured by {@code html-saurus.yaml}.
      * These labels are displayed on the portal index page to describe each project's content.
      *
-     * @param projectDir root directory of the Docusaurus project
+     * @param projectDir root directory of the project
      * @return list of navbar label strings, or an empty list if the config is missing or unreadable
      */
     private List<String> readNavbarLabels(Path projectDir) {
-        Path config = projectDir.resolve("docusaurus.config.ts");
-        if (!Files.exists(config)) config = projectDir.resolve("docusaurus.config.js");
-        if (!Files.exists(config)) return List.of();
+        Path config = Projects.docusaurusConfig(projectDir);
         try {
+            if (config == null) return NavTreeBuilder.navbarLabels(projectDir);
             List<String> lines = Files.readAllLines(config, StandardCharsets.UTF_8);
             List<String> labels = new ArrayList<>();
             for (int i = 0; i < lines.size(); i++) {
