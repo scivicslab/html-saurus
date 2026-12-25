@@ -40,7 +40,7 @@ public class SearchIndexer {
     static final String MENTIONED_IDS = "id_refs";
 
     /** Raised when the fields change; an index of another version is rebuilt by the next refresh, and serves until then. */
-    private static final String FORMAT = "3";
+    private static final String FORMAT = "4";
     /** The key under which an index states what it was made from; see {@link #sourceState}. */
     private static final String SOURCE_STATE = "source-state";
 
@@ -264,11 +264,10 @@ public class SearchIndexer {
 
     /**
      * The analyzer of every field, for writing the index of {@code locale} and for reading queries on it.
-     * None of them takes a document id apart.
+     * The fields of ids and names hold each as one term; the title and the text are ordinary prose.
      */
     static Analyzer analyzerFor(String locale) {
-        Analyzer base = new WholeIdAnalyzer(
-                locale == null || locale.equals("ja") ? new JapaneseAnalyzer() : new StandardAnalyzer());
+        Analyzer base = locale == null || locale.equals("ja") ? new JapaneseAnalyzer() : new StandardAnalyzer();
         return new PerFieldAnalyzerWrapper(base,
                 Map.of("doc_id_idx", wholeNameAnalyzer(),
                        "path_tokens", wholeNameAnalyzer(),
