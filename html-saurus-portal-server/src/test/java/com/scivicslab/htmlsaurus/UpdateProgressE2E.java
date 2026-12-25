@@ -63,10 +63,11 @@ public class UpdateProgressE2E {
         Path works = Files.createTempDirectory("update-progress-e2e");
         List<Path> projects = List.of(project(works, "doc_Alpha", 1), project(works, "doc_Beta", 3));
 
-        AtomicInteger untilHeld = new AtomicInteger(3);   // Alpha's page, Beta's first, then the one that waits
+        AtomicInteger untilHeld = new AtomicInteger(3);   // Alpha's page, one of Beta's, then the one that waits
         AtomicReference<Hold> hold = new AtomicReference<>(new Hold());
         HttpServer stub = HttpServer.create(
                 new InetSocketAddress("localhost", URI.create(System.getenv("EMBEDDING_SERVER_URL")).getPort()), 0);
+        stub.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());   // the request that waits holds no other
         stub.createContext("/", ex -> {
             ex.getRequestBody().readAllBytes();
             if (ex.getRequestURI().getPath().equals("/v1/embeddings") && untilHeld.decrementAndGet() == 0) hold.get().await();
@@ -88,13 +89,29 @@ public class UpdateProgressE2E {
             page.selectOption("#pane-menu", "projects");
             String menu = "#pane-option-batch";
 
+            // The first project's pages and index are kept waiting: the embedding goes on to the last document all the same.
+            Hold others = new Hold();
+            var busy = new com.scivicslab.pojoactor.core.ActorSystem("busy", 1);
+            for (String dir : List.of("html:static-html", "index:search-index")) {
+                String[] d = dir.split(":");
+                busy.actorOf(d[0], d).tell(x -> BuildStages.inTurn(x[0],
+                        projects.get(0).resolve(x[1]).toAbsolutePath().normalize(), others::await));
+            }
+            Waits.pause(500);
             page.click("#update-all-projects-btn");
-            expect(page, "#update-all-projects-status", "^embedding \\(2/2\\) doc_Beta, 1/3 documents - \\d+s$",
-                    "Update All Projects says which project and document it is on");
+            expect(page, "#update-all-projects-status", "^html \\(1/2\\) doc_Alpha \\| index \\(1/2\\) doc_Alpha \\| "
+                    + "embedding \\(2/2\\) doc_Beta, 2/3 documents - \\d+s$",
+                    "Update All Projects embeds while the first project's pages and index are not finished");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("/tmp/update-progress.png")));
+            others.open();
+            expect(page, "#update-all-projects-status", "^html done \\| index done \\| "
+                    + "embedding \\(2/2\\) doc_Beta, 2/3 documents - \\d+s$",
+                    "Update All Projects says where each of the three is");
             expect(page, menu, "^Batch Job \\(1\\)$", "the menu counts it");
             page.selectOption("#pane-menu", "batch");
-            expect(page, "#import-jobs", "embedding \\(2/2\\) doc_Beta, 1/3 documents", "the Batch Job list says the same");
+            expect(page, "#import-jobs", "html done \\| index done \\| embedding \\(2/2\\) doc_Beta, 2/3 documents", "the Batch Job list says the same");
             hold.get().open();
+            busy.terminate();
             expect(page, "#update-all-projects-status", "^2 project\\(s\\) updated", "it finishes");
             expect(page, menu, "^Batch Job$", "the menu counts it no more");
 

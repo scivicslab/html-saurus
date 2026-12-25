@@ -1648,15 +1648,15 @@ public class PortalServer implements PortalReads {
 
     /**
      * Updates every project: rescans {@link #worksDir} for projects that are not registered yet,
-     * rebuilds each registered project's static HTML, rebuilds each one's Lucene index, and
-     * finally refreshes the embedding vectors of all projects in one pass. This is what the
+     * rebuilds each registered project's static HTML and Lucene index, and refreshes its embedding
+     * vectors. This is what the
      * portal's single "Update All Projects" button runs, and it subsumes what the former
      * {@code Scan Works Dir} and {@code Reindex All} buttons did separately.
      *
-     * <p>The stages run in the order {@link Main#runSteps} uses — HTML for every project, then the
-     * index for every project, then the embeddings — because the index reflects the built docs and
-     * {@link SemanticIndexer} decides staleness by comparing against {@code search-index/}. The
-     * embedding stage takes a list of projects and runs once, not once per project.</p>
+     * <p>The HTML, the indexes and the embeddings are three streams that start together, each going
+     * through the projects one after another; none waits for another, because all three read the
+     * Markdown. So the run takes as long as the longest stream. Only the Markdown that rule files
+     * generate is brought up to date before them.</p>
      *
      * <p>A project the rescan discovers is built twice within the one run: {@link #scanWorksDirCore}
      * has to build its HTML and index before it can register it (a project's {@link LuceneSearcher}
@@ -1682,21 +1682,30 @@ public class PortalServer implements PortalReads {
         List<Project> targets = projects();
         int total = targets.size();
 
+        for (Project p : targets) {
+            BuildStages.regenerateMarkdown(p.projectDir().resolve("docs"));
+        }
+
         // One project failing does not stop the others from being rebuilt; the run as a whole fails.
         List<String> failed = new ArrayList<>();
-        for (int i = 0; i < total; i++) {
-            Project p = targets.get(i);
-            reportProgress(job, "html (" + (i + 1) + "/" + total + ") " + p.name());
-            if (!BuildStages.build(p.projectDir().resolve("docs"), p.staticDir(), false, threads)) {
-                failed.add(p.name());
-            }
-        }
-        for (int i = 0; i < total; i++) {
-            Project p = targets.get(i);
-            reportProgress(job, "index (" + (i + 1) + "/" + total + ") " + p.name());
-            BuildStages.reindexAll(p.projectDir(), false);
-        }
-        embedProjects(job, targets);
+        UpdateStreams.run(message -> { if (job != null) job.phase(message); }, List.of(
+                new UpdateStreams.Stream("html", at -> {
+                    for (int i = 0; i < total; i++) {
+                        Project p = targets.get(i);
+                        at.accept("(" + (i + 1) + "/" + total + ") " + p.name());
+                        if (!BuildStages.build(p.projectDir().resolve("docs"), p.staticDir(), false, threads)) {
+                            failed.add(p.name());
+                        }
+                    }
+                }),
+                new UpdateStreams.Stream("index", at -> {
+                    for (int i = 0; i < total; i++) {
+                        Project p = targets.get(i);
+                        at.accept("(" + (i + 1) + "/" + total + ") " + p.name());
+                        BuildStages.reindexAll(p.projectDir(), false);
+                    }
+                }),
+                new UpdateStreams.Stream("embedding", at -> embedProjects(at, targets))));
         reloadSemanticIndex();
 
         invalidatePrerequisiteOfIndex();
@@ -1709,18 +1718,16 @@ public class PortalServer implements PortalReads {
         return new int[]{total, scan[1], scan[2]};
     }
 
-    /** Brings the projects' embedding vectors up to date, reporting each project and its document count on the job. */
-    private static void embedProjects(com.scivicslab.jobregistry.Job<?> job, List<Project> targets) {
+    /** Brings the projects' embedding vectors up to date, telling {@code at} each project and its document count. */
+    private static void embedProjects(java.util.function.Consumer<String> at, List<Project> targets) {
         BuildStages.ensureSemanticVectors(targets.stream().map(Project::projectDir).toList(),
-                (number, dir, done, total) -> {
-            String project = "embedding (" + number + "/" + targets.size() + ") " + targets.get(number - 1).name();
-            if (total == 0) {
-                reportProgress(job, project);
-            } else if (job != null) {
-                // The console gets one line per project; a line per document would bury it.
-                job.phase(project + ", " + done + "/" + total + " documents");
-            }
-        });
+                (number, dir, done, total) -> at.accept("(" + number + "/" + targets.size() + ") " + targets.get(number - 1).name()
+                        + (total == 0 ? "" : ", " + done + "/" + total + " documents")));
+    }
+
+    /** {@link #embedProjects} for a job that does nothing else meanwhile. */
+    private static void embedProjects(com.scivicslab.jobregistry.Job<?> job, List<Project> targets) {
+        embedProjects((String at) -> { if (job != null) job.phase("embedding " + at); }, targets);
     }
 
     /** Records one step of a long job, on the job the browser polls and on the server console. */

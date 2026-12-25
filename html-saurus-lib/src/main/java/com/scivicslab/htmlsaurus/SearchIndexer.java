@@ -185,39 +185,8 @@ public class SearchIndexer {
         try (var dir = new NIOFSDirectory(indexDir);
              var writer = new IndexWriter(dir, config)) {
 
-            Files.walkFileTree(docsDir, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    return !dir.equals(docsDir) && HiddenPaths.isHidden(dir)
-                            ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    if (file.toString().endsWith(".md") && !HiddenPaths.isHidden(file)) {
-                        indexFile(writer, file);
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-
-            if (blogDir != null && Files.isDirectory(blogDir)) {
-                Files.walkFileTree(blogDir, new SimpleFileVisitor<>() {
-                    @Override
-                    public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                        return !dir.equals(blogDir) && HiddenPaths.isHidden(dir)
-                                ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
-                    }
-
-                    @Override
-                    public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                        if (file.toString().endsWith(".md") && !HiddenPaths.isHidden(file)) {
-                            indexBlogPost(writer, file);
-                        }
-                        return FileVisitResult.CONTINUE;
-                    }
-                });
-            }
+            for (Path file : markdownFiles(docsDir).keySet()) indexFile(writer, file);
+            for (Path file : markdownFiles(blogDir).keySet()) indexBlogPost(writer, file);
             writer.setLiveCommitData(Map.of(SOURCE_STATE, state).entrySet());
         }
     }
@@ -230,30 +199,56 @@ public class SearchIndexer {
         }
     }
 
-    /** What an index is made from, as one text: the path, size and time of every document, and the settings. */
+    /** What an index is made from, as one text: the state of every document, and the settings. */
     private String sourceState() throws IOException {
-        var files = new java.util.TreeMap<String, String>();
-        for (Path root : blogDir == null ? List.of(docsDir) : List.of(docsDir, blogDir)) {
-            if (!Files.isDirectory(root)) continue;
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    return !dir.equals(root) && HiddenPaths.isHidden(dir)
-                            ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
-                }
+        return digest(String.join(" ", FORMAT, String.valueOf(locale), String.valueOf(defaultLocale),
+                String.valueOf(production), documentState()));
+    }
 
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    if (file.toString().endsWith(".md") && !HiddenPaths.isHidden(file)) {
-                        var a = attrs.isSymbolicLink() ? Files.readAttributes(file, BasicFileAttributes.class) : attrs;
-                        files.put(file.toAbsolutePath().toString(), a.size() + " " + a.lastModifiedTime());
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
+    /** The path, size and time of every document, as one text; it changes when a document does. */
+    String documentState() throws IOException {
+        var files = new java.util.TreeMap<String, String>();
+        for (Path root : java.util.Arrays.asList(docsDir, blogDir)) {
+            markdownFiles(root).forEach((file, a) ->
+                    files.put(file.toAbsolutePath().toString(), a.size() + " " + a.lastModifiedTime()));
         }
-        String all = String.join(" ", FORMAT, String.valueOf(locale), String.valueOf(defaultLocale),
-                String.valueOf(production), files.toString());
+        return files.toString();
+    }
+
+    /** When the document changed last was changed, in milliseconds; 0 when there is none. */
+    long newestDocument() throws IOException {
+        long newest = 0;
+        for (Path root : java.util.Arrays.asList(docsDir, blogDir)) {
+            for (BasicFileAttributes a : markdownFiles(root).values()) {
+                newest = Math.max(newest, a.lastModifiedTime().toMillis());
+            }
+        }
+        return newest;
+    }
+
+    /** The Markdown files under {@code root}, hidden ones left out, in the order of the walk; none when there is no such directory. */
+    private static Map<Path, BasicFileAttributes> markdownFiles(Path root) throws IOException {
+        var files = new java.util.LinkedHashMap<Path, BasicFileAttributes>();
+        if (root == null || !Files.isDirectory(root)) return files;
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                return !dir.equals(root) && HiddenPaths.isHidden(dir)
+                        ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (file.toString().endsWith(".md") && !HiddenPaths.isHidden(file)) {
+                    files.put(file, attrs.isSymbolicLink() ? Files.readAttributes(file, BasicFileAttributes.class) : attrs);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return files;
+    }
+
+    static String digest(String all) {
         try {
             return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                     .digest(all.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
@@ -316,10 +311,34 @@ public class SearchIndexer {
     }
 
     /**
-     * Indexes a single Markdown file. Extracts title and doc ID from YAML frontmatter,
-     * strips Markdown formatting from the body, and adds the document to the index.
+     * One page or blog post as read from its Markdown: what the full-text index stores of it, and
+     * what {@link SemanticIndexer} embeds.
+     *
+     * @param href      its address within the project
+     * @param body      its Markdown, without the front matter and the title
+     * @param plainText its body without the notation ({@link #stripMarkdown})
      */
-    private void indexFile(IndexWriter writer, Path mdFile) throws IOException {
+    record Text(Path file, String href, String title, String docId, String description, String body, String plainText) {}
+
+    Path indexDir() {
+        return indexDir;
+    }
+
+    /** The locale of the documents, {@code ja} when the project names none. */
+    String localeName() {
+        return locale == null || locale.isBlank() ? "ja" : locale;
+    }
+
+    /** Every page and blog post, read from the Markdown as the index reads it. */
+    List<Text> texts() throws IOException {
+        List<Text> texts = new ArrayList<>();
+        for (Path file : markdownFiles(docsDir).keySet()) texts.add(readPage(file));
+        for (Path file : markdownFiles(blogDir).keySet()) texts.add(readPost(file).text());
+        return texts;
+    }
+
+    /** Reads a page: the title, the id and the description from the front matter, and the text of the body. */
+    private Text readPage(Path mdFile) throws IOException {
         // The formula source is indexed as the LaTeX the page shows, so that a search for what the reader
         // sees finds the page (FormulaSource).
         String source = FormulaSource.readAsLatex(mdFile);
@@ -372,11 +391,21 @@ public class SearchIndexer {
 
         String plainText = stripMarkdown(body);
 
-        Path rel = docsDir.relativize(mdFile);
-        String relStr = rel.toString().replace('\\', '/');
         // The same method the page writer uses, so a hit leads to the page that was written.
         String localePrefix = isDefaultLocale() ? "" : locale + "/";
-        String href = "/" + localePrefix + SiteBuilder.cleanBaseFor(rel, docId) + "/";
+        String href = "/" + localePrefix + SiteBuilder.cleanBaseFor(docsDir.relativize(mdFile), docId) + "/";
+        return new Text(mdFile, href, title, docId, description, body, plainText);
+    }
+
+    /** Adds one page to the index. */
+    private void indexFile(IndexWriter writer, Path mdFile) throws IOException {
+        Text page = readPage(mdFile);
+        String href = page.href();
+        String title = page.title();
+        String docId = page.docId();
+        String description = page.description();
+        String plainText = page.plainText();
+        String relStr = docsDir.relativize(mdFile).toString().replace('\\', '/');
 
         Document doc = new Document();
         doc.add(new StoredField("path", href));
@@ -402,7 +431,7 @@ public class SearchIndexer {
         // The page of a directory is dir/dir.md or dir/index.md; any other file has only its own name.
         if (fileName.equals("index")) addName(doc, mdFile.getParent().getFileName().toString());
         // From the source: the plain text has lost its tables.
-        for (String name : DocIdWords.in(description + "\n" + body)) {
+        for (String name : DocIdWords.in(description + "\n" + page.body())) {
             doc.add(new StringField(MENTIONED_IDS, name, Field.Store.NO));
         }
 
@@ -426,12 +455,11 @@ public class SearchIndexer {
         if (!name.isBlank()) doc.add(new StringField(EXACT_ID, DocIdWords.normalize(name), Field.Store.NO));
     }
 
-    /**
-     * Indexes a single blog post. A post carries the same fields as a page: its address computed
-     * from the slug the blog itself publishes it under, that address's two words in
-     * {@code path_tokens}, its tags in {@code tags} and the day it was posted in {@code date}.
-     */
-    private void indexBlogPost(IndexWriter writer, Path mdFile) throws IOException {
+    /** A blog post: its text, and what only a post has. */
+    private record Post(Text text, String slug, String date, List<String> tags) {}
+
+    /** Reads a blog post, its address computed from the slug the blog publishes it under. */
+    private Post readPost(Path mdFile) throws IOException {
         String source = Files.readString(mdFile);
         String rawFm = "";
         String body = source;
@@ -473,7 +501,19 @@ public class SearchIndexer {
         String slug = BlogBuilder.blogSlug(mdFile, rawFm);
         String localePrefix = isDefaultLocale() ? "" : locale + "/";
         String href = "/" + localePrefix + "blog/" + slug + "/";
-        String plainText = stripMarkdown(body);
+        return new Post(new Text(mdFile, href, title, "", "", body, stripMarkdown(body)), slug, date, tags);
+    }
+
+    /**
+     * Indexes a single blog post. A post carries the same fields as a page: its address computed
+     * from the slug the blog itself publishes it under, that address's two words in
+     * {@code path_tokens}, its tags in {@code tags} and the day it was posted in {@code date}.
+     */
+    private void indexBlogPost(IndexWriter writer, Path mdFile) throws IOException {
+        Post post = readPost(mdFile);
+        String href = post.text().href();
+        String title = post.text().title();
+        String plainText = post.text().plainText();
 
         Document doc = new Document();
         doc.add(new StoredField("path", href));
@@ -486,16 +526,16 @@ public class SearchIndexer {
         doc.add(new TextField("title_idx", title, Field.Store.NO));
         doc.add(new TextField("body", plainText, Field.Store.YES));
         doc.add(new TextField("body_ng", plainText, Field.Store.NO));
-        for (String tag : tags) {
+        for (String tag : post.tags()) {
             doc.add(new TextField("tags", tag, Field.Store.NO));
         }
-        if (!date.isBlank()) {
-            doc.add(new TextField("date", date, Field.Store.NO));
+        if (!post.date().isBlank()) {
+            doc.add(new TextField("date", post.date(), Field.Store.NO));
         }
         doc.add(new TextField("path_tokens", "blog", Field.Store.NO));
-        doc.add(new TextField("path_tokens", slug, Field.Store.NO));
-        addName(doc, slug);
-        for (String name : DocIdWords.in(body)) doc.add(new StringField(MENTIONED_IDS, name, Field.Store.NO));
+        doc.add(new TextField("path_tokens", post.slug(), Field.Store.NO));
+        addName(doc, post.slug());
+        for (String name : DocIdWords.in(post.text().body())) doc.add(new StringField(MENTIONED_IDS, name, Field.Store.NO));
         writer.addDocument(doc);
     }
 

@@ -1,8 +1,7 @@
 package com.scivicslab.htmlsaurus;
 
-import org.apache.lucene.index.DirectoryReader;
-import org.apache.lucene.index.StoredFields;
-import org.apache.lucene.store.NIOFSDirectory;
+import com.scivicslab.pojoactor.core.ActorRef;
+import com.scivicslab.pojoactor.core.ActorSystem;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -13,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.logging.Logger;
 
 /**
@@ -28,8 +28,9 @@ import java.util.logging.Logger;
  * mean-pooled into one document vector.
  *
  * <p>The expensive embedding work is cached per project and only redone when a
- * project's vectors are missing or older than its {@code search-index/} (the
- * same "rebuild if stale" rule the search index itself follows). Cross-project
+ * project's Markdown has changed. The text comes from the Markdown, read as the
+ * full-text index reads it ({@link SearchIndexer#texts}), so neither has to wait
+ * for the other. Cross-project
  * nearest-neighbour computation is cheap (cosine only) and is done in memory at
  * serve time by {@link SemanticIndex}, so there is no global, easily-stale
  * neighbours file.
@@ -47,6 +48,12 @@ final class SemanticIndexer {
     static final String EMBED_DIR = "search-embedding";
     /** Vector cache file name within {@link #EMBED_DIR}. */
     static final String VECTORS_FILE = "vectors.bin";
+    /** File beside {@link #VECTORS_FILE} that states what the vectors were made from; see {@link #isStale}. */
+    static final String STATE_FILE = "source-state";
+    /** The state of vectors that lack a document whose embedding failed: no state of the Markdown equals it. */
+    private static final String INCOMPLETE = "incomplete";
+    /** Documents sent at the same time; the broker spreads them over the embedding servers it has. */
+    static final int PARALLEL_DOCUMENTS = 6;
     private static final int MAGIC = 0x53454d56;   // "SEMV"
     private static final int VERSION = 3;   // v2: docId+srcPath; v3: embed description (not body) when present
 
@@ -57,7 +64,7 @@ final class SemanticIndexer {
 
     /**
      * Ensures every project's {@code search-embedding/vectors.bin} is present and
-     * not older than its {@code search-index/}; (re)builds the stale ones.
+     * made from the Markdown as it is now; (re)builds the stale ones.
      *
      * @param projectDirs Docusaurus project root directories
      * @param embed       client for the shared embedding server
@@ -70,7 +77,10 @@ final class SemanticIndexer {
             progress.at(number, projectDir, 0, 0);
             try {
                 BuildStages.inTurn("vectors", projectDir.resolve(EMBED_DIR), () -> {
-                    if (isStale(projectDir)) buildProjectVectors(projectDir, embed,
+                    List<SearchIndexer> sources = BuildStages.indexers(projectDir, false);
+                    // Taken before the files are read: one that changes meanwhile leaves the vectors out of date.
+                    String state = sourceState(sources);
+                    if (isStale(projectDir, sources, state)) buildProjectVectors(projectDir, sources, state, embed,
                             (done, total) -> progress.at(number, projectDir, done, total));
                     return null;
                 });
@@ -81,22 +91,34 @@ final class SemanticIndexer {
         }
     }
 
-    /** True if the vector cache is missing, of an outdated VERSION, or older than the search index. */
-    private static boolean isStale(Path projectDir) {
+    /** What a project's vectors are made from: every document of every locale. */
+    private static String sourceState(List<SearchIndexer> sources) throws IOException {
+        StringBuilder all = new StringBuilder();
+        for (SearchIndexer source : sources) {
+            all.append(source.localeName()).append(' ').append(source.documentState()).append('\n');
+        }
+        return SearchIndexer.digest(all.toString());
+    }
+
+    /**
+     * True if the vector cache is missing, of an outdated VERSION, incomplete, or made from other
+     * Markdown than {@code state}. Vectors written before the state was recorded are taken as made
+     * from the Markdown when no document is newer than they are.
+     */
+    private static boolean isStale(Path projectDir, List<SearchIndexer> sources, String state) throws IOException {
         Path vectors = projectDir.resolve(EMBED_DIR).resolve(VECTORS_FILE);
-        Path searchIndex = projectDir.resolve("search-index");
-        if (!Files.exists(vectors)) {
-            return Files.isDirectory(searchIndex);   // need building only if there is an index
-        }
-        if (!isCurrentVersion(vectors)) {
-            return true;   // wrong cache format/version -> must rebuild (mtime is irrelevant)
-        }
-        try {
-            long vecTime = Files.getLastModifiedTime(vectors).toMillis();
-            return newestMTime(searchIndex) > vecTime;
-        } catch (IOException e) {
+        if (!Files.exists(vectors) || !isCurrentVersion(vectors)) {
             return true;
         }
+        Path recorded = vectors.resolveSibling(STATE_FILE);
+        if (Files.exists(recorded)) {
+            return !Files.readString(recorded).equals(state);
+        }
+        long vecTime = Files.getLastModifiedTime(vectors).toMillis();
+        for (SearchIndexer source : sources) {
+            if (source.newestDocument() > vecTime) return true;
+        }
+        return false;
     }
 
     /** Reads only the cache header and returns whether it matches the current MAGIC and VERSION. */
@@ -109,55 +131,28 @@ final class SemanticIndexer {
         }
     }
 
-    /** Newest last-modified time (ms) of any file under {@code dir}, or 0 if none. */
-    private static long newestMTime(Path dir) {
-        if (!Files.isDirectory(dir)) {
-            return 0;
-        }
-        try (var stream = Files.walk(dir)) {
-            return stream.filter(Files::isRegularFile)
-                    .mapToLong(p -> {
-                        try { return Files.getLastModifiedTime(p).toMillis(); }
-                        catch (IOException e) { return 0; }
-                    })
-                    .max().orElse(0);
-        } catch (IOException e) {
-            return Long.MAX_VALUE;   // unknown -> treat as newer (force rebuild)
-        }
-    }
-
     /** Told how many of a project's documents have been handled, out of how many. */
     private interface DocumentCount {
         void at(int done, int total);
     }
 
     /** Embeds all documents of one project and writes its {@code vectors.bin}. */
-    private static void buildProjectVectors(Path projectDir, EmbeddingClient embed, DocumentCount count) throws IOException {
-        List<RawDoc> raw = new ArrayList<>();
-        collectProject(projectDir, raw);
+    private static void buildProjectVectors(Path projectDir, List<SearchIndexer> sources, String state,
+                                            EmbeddingClient embed, DocumentCount count) throws IOException {
+        List<RawDoc> raw = collect(sources);
         if (raw.isEmpty()) {
-            return;   // nothing indexed yet for this project
+            return;   // no documents in this project
         }
+        List<float[]> vecs = embedAll(raw, embed, count);
         List<DocVec> docs = new ArrayList<>(raw.size());
-        int failed = 0;
-        int handled = 0;
-        for (RawDoc d : raw) {
-            count.at(handled++, raw.size());
-            boolean hasDesc = d.description() != null && !d.description().isBlank();
-            // (v') Embed the authored frontmatter description when present — a short, single-shot,
-            // sharp vector that fits the embedding model's input limit and does not blur the topic
-            // by mean-pooling many body chunks. Fall back to mean-pooled body chunks only when there
-            // is no description.
-            float[] vec = embedDocument(hasDesc ? d.description() : d.body, embed);
-            if (vec == null) {
-                failed++;
-                continue;
-            }
+        for (int i = 0; i < raw.size(); i++) {
+            RawDoc d = raw.get(i);
+            if (vecs.get(i) == null) continue;
             // The displayed summary uses the same description (or a body snippet when absent).
-            String summary = hasDesc ? d.description() : summarize(d.body);
-            docs.add(new DocVec(d.path, d.title, d.locale, summary, d.docId(), d.srcPath(), vec));
+            String summary = d.hasDescription() ? d.description() : summarize(d.body());
+            docs.add(new DocVec(d.path(), d.title(), d.locale(), summary, d.docId(), d.srcPath(), vecs.get(i)));
         }
-        count.at(raw.size(), raw.size());
+        int failed = raw.size() - docs.size();
         if (docs.isEmpty()) {
             // Every embedding failed (likely the server is down): do NOT write an empty
             // file, so the cache stays "stale" and is retried on the next run.
@@ -165,60 +160,105 @@ final class SemanticIndexer {
                     + " produced no vectors (all " + raw.size() + " embeddings failed); not written");
             return;
         }
-        writeVectors(projectDir.resolve(EMBED_DIR).resolve(VECTORS_FILE), docs);
-        logger.info("SemanticIndexer: " + projectDir.getFileName() + " wrote " + docs.size()
-                + " vectors" + (failed > 0 ? " (" + failed + " failed)" : ""));
+        Path file = projectDir.resolve(EMBED_DIR).resolve(VECTORS_FILE);
+        writeVectors(file, docs);
+        Files.writeString(file.resolveSibling(STATE_FILE), failed == 0 ? state : INCOMPLETE);
+        String wrote = "SemanticIndexer: " + projectDir.getFileName() + " wrote " + docs.size() + " vectors";
+        if (failed == 0) logger.info(wrote);
+        else logger.warning(wrote + "; " + failed + " failed and will be tried again by the next run");
     }
 
-    /** Source fields read out of one Lucene document. */
+    /** What is embedded and shown of one document. */
     private record RawDoc(String path, String title, String body, String locale, String description,
-                          String docId, String srcPath) {}
-
-    /** Reads every locale index of one project and appends its documents to {@code out}. */
-    private static void collectProject(Path projectDir, List<RawDoc> out) throws IOException {
-        String[] i18n = Projects.readI18nConfig(projectDir);
-        String defaultLocale = (i18n.length > 0 && !i18n[0].isBlank()) ? i18n[0] : "ja";
-        Path baseIndex = projectDir.resolve("search-index");
-        if (!Files.isDirectory(baseIndex)) {
-            return;
+                          String docId, String srcPath) {
+        boolean hasDescription() {
+            return !description.isBlank();
         }
-        collectIndex(baseIndex, defaultLocale, out);
-        try (var stream = Files.list(baseIndex)) {
-            for (Path sub : (Iterable<Path>) stream::iterator) {
-                if (Files.isDirectory(sub)) {
-                    collectIndex(sub, sub.getFileName().toString(), out);
-                }
-            }
+
+        /**
+         * (v') The authored frontmatter description when present — a short, single-shot, sharp vector that
+         * fits the embedding model's input limit and does not blur the topic by mean-pooling many body
+         * chunks. The body, chunked and mean-pooled, only when there is no description.
+         */
+        String embedded() {
+            return hasDescription() ? description : body;
         }
     }
 
-    /** Reads stored path/title/body from one Lucene index directory. */
-    private static void collectIndex(Path indexDir, String locale, List<RawDoc> out) {
-        if (!Files.isDirectory(indexDir)) {
-            return;
+    /** The documents of every locale that have any text. */
+    private static List<RawDoc> collect(List<SearchIndexer> sources) throws IOException {
+        List<RawDoc> docs = new ArrayList<>();
+        for (SearchIndexer source : sources) {
+            for (SearchIndexer.Text t : source.texts()) {
+                if (t.plainText().isBlank()) continue;
+                docs.add(new RawDoc(t.href(), t.title(), t.plainText(), source.localeName(), t.description(),
+                        t.docId(), t.file().toAbsolutePath().toString()));
+            }
         }
-        try (org.apache.lucene.store.Directory dir = new NIOFSDirectory(indexDir)) {
-            if (!DirectoryReader.indexExists(dir)) {
-                return;
+        return docs;
+    }
+
+    /** Embeds the documents, {@link #PARALLEL_DOCUMENTS} at a time; {@code null} in the place of one that failed. */
+    private static List<float[]> embedAll(List<RawDoc> docs, EmbeddingClient embed, DocumentCount count) {
+        ActorSystem system = new ActorSystem("embedding", 1);
+        try {
+            Dispatch dispatch = new Dispatch(docs, count);
+            ActorRef<Dispatch> self = system.actorOf("dispatch", dispatch);
+            count.at(0, docs.size());
+            for (int i = 0; i < Math.min(PARALLEL_DOCUMENTS, docs.size()); i++) {
+                ActorRef<EmbeddingClient> sender = system.actorOf("sender-" + i, embed);
+                self.tell(d -> d.giveNext(self, sender));
             }
-            try (DirectoryReader reader = DirectoryReader.open(dir)) {
-                StoredFields stored = reader.storedFields();
-                for (int i = 0; i < reader.maxDoc(); i++) {
-                    var doc = stored.document(i);
-                    String path = doc.get("path");
-                    String body = doc.get("body");
-                    if (path == null || path.isBlank() || body == null || body.isBlank()) {
-                        continue;
-                    }
-                    String title = doc.get("title") != null ? doc.get("title") : "";
-                    String description = doc.get("description") != null ? doc.get("description") : "";
-                    String docId = doc.get("doc_id") != null ? doc.get("doc_id") : "";
-                    String srcPath = doc.get("src_path") != null ? doc.get("src_path") : "";
-                    out.add(new RawDoc(path, title, body, locale, description, docId, srcPath));
+            return dispatch.finished.join();
+        } finally {
+            system.terminate();
+        }
+    }
+
+    /** The actor that hands the documents out, a new one to each sender that has finished its last, and keeps the vectors. */
+    private static final class Dispatch {
+        private final List<RawDoc> docs;
+        private final DocumentCount count;
+        private final float[][] vectors;
+        private final CompletableFuture<List<float[]>> finished = new CompletableFuture<>();
+        private int next = 0;
+        private int handled = 0;
+
+        Dispatch(List<RawDoc> docs, DocumentCount count) {
+            this.docs = docs;
+            this.count = count;
+            this.vectors = new float[docs.size()][];
+        }
+
+        void giveNext(ActorRef<Dispatch> self, ActorRef<EmbeddingClient> sender) {
+            if (next == docs.size()) return;
+            int number = next++;
+            String text = docs.get(number).embedded();
+            sender.tell(client -> {
+                float[] vector = null;
+                try {
+                    vector = embedDocument(text, client);
+                } catch (RuntimeException e) {
+                    logger.warning("SemanticIndexer: " + docs.get(number).srcPath() + ": " + e);
+                } finally {
+                    float[] result = vector;
+                    self.tell(d -> {
+                        d.handled(number, result);
+                        d.giveNext(self, sender);
+                    });
                 }
+            });
+        }
+
+        private void handled(int number, float[] vector) {
+            vectors[number] = vector;
+            handled++;
+            try {
+                count.at(handled, docs.size());
+            } catch (RuntimeException e) {
+                logger.warning("SemanticIndexer: progress not reported: " + e);
             }
-        } catch (IOException e) {
-            logger.warning("SemanticIndexer: cannot read index " + indexDir + ": " + e.getMessage());
+            if (handled == docs.size()) finished.complete(java.util.Arrays.asList(vectors));
         }
     }
 

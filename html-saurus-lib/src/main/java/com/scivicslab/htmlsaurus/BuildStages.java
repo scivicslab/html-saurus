@@ -15,8 +15,8 @@ import com.scivicslab.pojoactor.core.ActorSystem;
  * The three stages that turn a project's Markdown into something a reader can use: the static
  * HTML, the Lucene full-text index, and the embedding vectors.
  *
- * <p>They run in that order because each reads what the one before it wrote — the index reflects
- * the built pages, and the embedding cache is keyed off the index. build-only mode runs whichever
+ * <p>Each reads the Markdown and nothing another stage wrote, so they may run in any order and at
+ * the same time. build-only mode runs whichever
  * of them it was asked for and stops; production mode and portal mode run them and then serve
  * what came out. That is why the stages live in the library and not in a mode.
  */
@@ -48,7 +48,7 @@ public final class BuildStages {
 
     /**
      * Ensures each project's embedding vector cache ({@code search-embedding/vectors.bin})
-     * is present and not older than its {@code search-index/}, (re)building stale ones via
+     * is present and made from the Markdown as it is now, (re)building stale ones via
      * the shared embedding server. The model is NOT run in-process: each document's text is
      * sent over HTTP, to {@code quarkus-gpu-broker} when {@code GPU_BROKER_URL} is set and to
      * {@link EmbeddingClient#DEFAULT_BASE_URL} otherwise ({@link EmbeddingClient#defaultBaseUrl}).
@@ -59,7 +59,7 @@ public final class BuildStages {
      * semantic widget shows fewer/no results, while the independent TF-IDF related-docs and
      * the portal itself are unaffected.
      *
-     * @param projects Docusaurus project directories whose built indexes are embedded
+     * @param projects Docusaurus project directories whose documents are embedded
      */
     public static void ensureSemanticVectors(List<Path> projects) {
         ensureSemanticVectors(projects, (number, project, done, total) -> { });
@@ -295,6 +295,14 @@ public final class BuildStages {
         static ActorRef<ProjectBuildGate> gate() { return GATE; }
     }
 
+    /**
+     * Regenerates the Markdown that rule files generate. Every stage reads it, so it is done before
+     * stages are run at the same time; the HTML stage by itself does it for its own project.
+     */
+    public static void regenerateMarkdown(Path docsDir) {
+        if (!skipDiagrams) RuleFileBuilder.rebuild(docsDir);
+    }
+
     /** Regenerates the files beside the Markdown that the pages are built from. */
     private static void regenerateSources(Path docsDir) {
         if (skipDiagrams) return;
@@ -424,25 +432,33 @@ public final class BuildStages {
 
     private static int indexLocales(Path projectDir, boolean production, boolean onlyChanged) {
         int written = 0;
+        for (SearchIndexer indexer : indexers(projectDir, production)) {
+            if (index(indexer, onlyChanged)) written++;
+        }
+        return written;
+    }
+
+    /** One indexer for each locale of a project that has documents, the default one first. */
+    static List<SearchIndexer> indexers(Path projectDir, boolean production) {
+        List<SearchIndexer> indexers = new ArrayList<>();
         String[] i18n = Projects.readI18nConfig(projectDir);
         String defaultLocale = i18n.length > 0 ? i18n[0] : null;
         Path baseIndexDir = projectDir.resolve("search-index");
 
         // Index default locale, with the blog posts that sit beside its docs
-        if (index(projectDir.resolve("docs"), baseIndexDir, defaultLocale, defaultLocale, production,
-                projectDir.resolve("blog"), onlyChanged)) written++;
+        indexers.add(new SearchIndexer(projectDir.resolve("docs"), baseIndexDir, defaultLocale, defaultLocale, production,
+                projectDir.resolve("blog")));
 
         // Index alternate locales
         for (int i = 1; i < i18n.length; i++) {
             String locale = i18n[i];
-            Path localeDocs = projectDir.resolve(
-                "i18n/" + locale + "/docusaurus-plugin-content-docs/current");
+            Path localeDocs = localeDocs(projectDir, locale);
             if (Projects.hasMarkdownFiles(localeDocs)) {
-                if (index(localeDocs, baseIndexDir.resolve(locale), locale, defaultLocale, production,
-                        projectDir.resolve("i18n/" + locale + "/docusaurus-plugin-content-blog"), onlyChanged)) written++;
+                indexers.add(new SearchIndexer(localeDocs, baseIndexDir.resolve(locale), locale, defaultLocale, production,
+                        projectDir.resolve("i18n/" + locale + "/docusaurus-plugin-content-blog")));
             }
         }
-        return written;
+        return indexers;
     }
 
     /**
@@ -483,20 +499,18 @@ public final class BuildStages {
      */
     public static void reindex(Path docsDir, Path indexDir, String locale, String defaultLocale,
                         boolean production, Path blogDir) {
-        index(docsDir, indexDir, locale, defaultLocale, production, blogDir, false);
+        index(new SearchIndexer(docsDir, indexDir, locale, defaultLocale, production, blogDir), false);
     }
 
     /** Writes one index, unless {@code onlyChanged} and it is up to date; whether it was written. */
-    private static boolean index(Path docsDir, Path indexDir, String locale, String defaultLocale,
-                                 boolean production, Path blogDir, boolean onlyChanged) {
-        Path target = indexDir.toAbsolutePath().normalize();
+    private static boolean index(SearchIndexer indexer, boolean onlyChanged) {
+        Path target = indexer.indexDir().toAbsolutePath().normalize();
         return inTurn("index", target, () -> {
             try {
                 Files.createDirectories(target);
-                SearchIndexer indexer = new SearchIndexer(docsDir, target, locale, defaultLocale, production, blogDir);
                 if (onlyChanged && indexer.isUpToDate()) return false;
                 indexer.index();
-                System.out.println("  index done : " + indexDir);
+                System.out.println("  index done : " + indexer.indexDir());
                 return true;
             } catch (IOException e) {
                 System.err.println("Index failed: " + e.getMessage());
