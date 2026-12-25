@@ -65,11 +65,11 @@ public class ImportTabE2E {
     }
 
     private static void runSubTabSwitching(Browser browser) {
-        withPage("T-0: Projects tab (with Search) visible by default, Import tab hidden", browser, page -> {
+        withPage("T-0: Projects tab (with the one-line search) visible by default, Import tab hidden", browser, page -> {
             page.navigate(BASE_URL + "/");
             page.waitForLoadState();
             check(page.isVisible("#tab-projects"), "#tab-projects must be visible on load");
-            check(page.isVisible("#search-input"), "Search must be inside the Projects tab");
+            check(page.isVisible("#simple-search-input"), "the one-line search must be inside the Projects tab");
             check(!page.isVisible("#tab-import"), "#tab-import must be hidden on load");
         });
 

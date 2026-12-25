@@ -1926,6 +1926,10 @@ public class PortalServer implements PortalReads {
                              background: var(--bg-secondary); color: var(--text-primary);
                              border: 1px solid var(--border-color); border-radius: 4px; }
                 .tab-panel[hidden] { display: none; }
+                #simple-search { display: flex; gap: 0.5rem; margin-bottom: 1.25rem; }
+                #simple-search-input { flex: 1 1 auto; min-width: 0; padding: 0.4rem 0.6rem; border-radius: 6px;
+                  border: 1px solid var(--border-color); background: var(--bg-tertiary);
+                  color: var(--text-primary); font-size: 0.875rem; }
                 .scope-list { display: flex; flex-direction: column; gap: 0.35rem; margin: 0.4rem 0 0.6rem; }
                 .scope-row { display: flex; align-items: flex-start; gap: 0.4rem; font-size: 0.85rem;
                              color: var(--text-primary); }
@@ -2059,16 +2063,16 @@ public class PortalServer implements PortalReads {
             sb.append("""
               <div class="pane-menu-bar">
                 <select id="pane-menu" aria-label="Left pane" onchange="selectTab(this.value)">
-                  <option id="pane-option-search" value="search">Search</option>
                   <option id="pane-option-projects" value="projects">Projects</option>
+                  <option id="pane-option-advanced-search" value="advanced-search">Advanced Search</option>
                   <option id="pane-option-import" value="import">Import</option>
                   <option id="pane-option-batch" value="batch">Batch Job</option>
                   <option id="pane-option-export" value="export">Export</option>
                   <option id="pane-option-revise" value="revise">Revise</option>
                 </select>
               </div>
-              <div class="tab-panel" id="tab-search">
-              <h2>Search</h2>
+              <div class="tab-panel" id="tab-advanced-search" hidden>
+              <h2>Advanced Search</h2>
               <p style="font-size:0.82rem;color:var(--text-secondary);margin:0.6rem 0 0.75rem;">
                 Enter keywords, or paste a paragraph of text, then pick a search type.</p>
               <textarea id="search-input" rows="6"
@@ -2102,7 +2106,12 @@ public class PortalServer implements PortalReads {
                 <button class="btn" onclick="toggleScopeForm()">Cancel</button>
               </div>
               </div>
-              <div class="tab-panel" id="tab-projects" hidden>
+              <div class="tab-panel" id="tab-projects">
+              <form id="simple-search" role="search">
+                <input type="search" id="simple-search-input" placeholder="Search all pages..."
+                       aria-label="Search all pages">
+                <button class="btn" id="simple-search-btn" type="submit">Search</button>
+              </form>
               <h2>Projects</h2>
               <div class="project-actions-all">
                 <button class="btn btn-reload" id="update-all-projects-btn"
@@ -2760,7 +2769,17 @@ public class PortalServer implements PortalReads {
             document.getElementById('search-input').addEventListener('keydown', function(e) {
               if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); doSearch(); }
             });
-            // One form, three search types (each always searches every locale). Server endpoints:
+            // The one-line search above the project list: keywords, every page. The categories ticked in
+            // Advanced Search are not applied, since they are not visible here.
+            document.getElementById('simple-search').addEventListener('submit', function(e) {
+              e.preventDefault();
+              const text = document.getElementById('simple-search-input').value.trim();
+              if (!text) return;
+              const ph = document.getElementById('doc-placeholder');
+              if (ph) ph.style.display = 'none';
+              loadInFrame('/search?q=' + encodeURIComponent(text));
+            });
+            // Advanced Search: one form, three search types (each always searches every locale). Server endpoints:
             //   fulltext  -> GET  /search?q=          (Lucene full-text)
             //   tfidf     -> POST /find-related (text) (Lucene MoreLikeThis)
             //   embedding -> GET  /search-semantic?q= (vector similarity)
@@ -2871,11 +2890,11 @@ public class PortalServer implements PortalReads {
               if ((name === 'batch' || name === 'export') && typeof refreshImportJobs === 'function') refreshImportJobs();
               if (name === 'export' && typeof populateExport === 'function') populateExport();
             }
-            // A name stored before a tab was renamed matches no panel, which would hide all of
-            // them and leave the sidebar blank.
+            // A name stored before a tab was renamed (such as "search", now "advanced-search") matches
+            // no panel, which would hide all of them and leave the sidebar blank.
             (function () {
-              var stored = localStorage.getItem('portal-active-tab') || 'search';
-              selectTab(document.getElementById('tab-' + stored) ? stored : 'search');
+              var stored = localStorage.getItem('portal-active-tab') || 'projects';
+              selectTab(document.getElementById('tab-' + stored) ? stored : 'projects');
             })();
             (function () {
               // Import type picker: a dropdown rather than sub-tabs, since the list of types keeps
