@@ -62,6 +62,22 @@ public final class BuildStages {
      * @param projects Docusaurus project directories whose built indexes are embedded
      */
     public static void ensureSemanticVectors(List<Path> projects) {
+        ensureSemanticVectors(projects, (number, project, done, total) -> { });
+    }
+
+    /** Told where {@link #ensureSemanticVectors(List, VectorProgress)} is. */
+    public interface VectorProgress {
+        /**
+         * @param number  which project of the list, counting from 1
+         * @param project the project's directory
+         * @param done    how many of its documents have been handled
+         * @param total   how many documents it has, or 0 while it is not known that any need embedding
+         */
+        void at(int number, Path project, int done, int total);
+    }
+
+    /** {@link #ensureSemanticVectors(List)}, reporting each project and each document to {@code progress}. */
+    public static void ensureSemanticVectors(List<Path> projects, VectorProgress progress) {
         String url = System.getenv("EMBEDDING_SERVER_URL");
         EmbeddingClient embed = new EmbeddingClient(url);
         if (!embed.isReachable()) {
@@ -71,7 +87,7 @@ public final class BuildStages {
             return;
         }
         System.out.println("Ensuring semantic vectors via " + embed.baseUrl() + " ...");
-        SemanticIndexer.ensureVectors(projects, embed);
+        SemanticIndexer.ensureVectors(projects, embed, progress);
     }
 
     /** Builds with {@link SiteBuilder}'s own default page-conversion parallelism. */

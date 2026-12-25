@@ -309,7 +309,7 @@ public class PortalServer implements PortalReads {
             Project proj = project(project);
             if (proj == null) return null;
             long start = System.currentTimeMillis();
-            runBuildStage(proj, stage);
+            runBuildStage(proj, stage, null);
             return System.currentTimeMillis() - start;
         };
         java.util.concurrent.Callable<Integer> reindexAllRunner = this::reindexAllCore;
@@ -1139,7 +1139,7 @@ public class PortalServer implements PortalReads {
                     String rebuilt = "no project";
                     if (proj != null) {
                         try {
-                            runBuildStage(proj, "html");
+                            runBuildStage(proj, "html", null);
                             rebuilt = "html";
                         } catch (Exception e) {
                             rebuilt = "failed: " + e.getMessage();
@@ -1515,7 +1515,7 @@ public class PortalServer implements PortalReads {
         long start = System.currentTimeMillis();
         System.out.println("Build stage '" + stage + "' requested: " + name);
         try {
-            runBuildStage(proj, stage);
+            runBuildStage(proj, stage, null);
             long elapsed = System.currentTimeMillis() - start;
             respond(ex, 200, "application/json",
                 "{\"status\":\"ok\",\"project\":\"" + name + "\",\"stage\":\"" + stage + "\",\"ms\":" + elapsed + "}");
@@ -1554,7 +1554,7 @@ public class PortalServer implements PortalReads {
         var job = batchJobs.submit("build", name, (com.scivicslab.jobregistry.Job<BuildOutcome> j) -> {
             j.phase(stage);
             j.result(BuildOutcome.NOTHING_YET);
-            runBuildStage(proj, stage);
+            runBuildStage(proj, stage, j);
             j.result(new BuildOutcome("", false));
         }, System.currentTimeMillis());
         respond(ex, 202, "application/json", buildJobJson(job));
@@ -1686,18 +1686,17 @@ public class PortalServer implements PortalReads {
         List<String> failed = new ArrayList<>();
         for (int i = 0; i < total; i++) {
             Project p = targets.get(i);
-            reportProgress(job, "(" + (i + 1) + "/" + total + ") " + p.name() + " html");
+            reportProgress(job, "html (" + (i + 1) + "/" + total + ") " + p.name());
             if (!BuildStages.build(p.projectDir().resolve("docs"), p.staticDir(), false, threads)) {
                 failed.add(p.name());
             }
         }
         for (int i = 0; i < total; i++) {
             Project p = targets.get(i);
-            reportProgress(job, "(" + (i + 1) + "/" + total + ") " + p.name() + " index");
+            reportProgress(job, "index (" + (i + 1) + "/" + total + ") " + p.name());
             BuildStages.reindexAll(p.projectDir(), false);
         }
-        reportProgress(job, "embedding (" + total + " projects)");
-        BuildStages.ensureSemanticVectors(targets.stream().map(Project::projectDir).toList());
+        embedProjects(job, targets);
         reloadSemanticIndex();
 
         invalidatePrerequisiteOfIndex();
@@ -1708,6 +1707,20 @@ public class PortalServer implements PortalReads {
         System.out.println("Update all projects complete: " + total + " project(s), "
                 + scan[1] + " added, " + scan[2] + " removed");
         return new int[]{total, scan[1], scan[2]};
+    }
+
+    /** Brings the projects' embedding vectors up to date, reporting each project and its document count on the job. */
+    private static void embedProjects(com.scivicslab.jobregistry.Job<?> job, List<Project> targets) {
+        BuildStages.ensureSemanticVectors(targets.stream().map(Project::projectDir).toList(),
+                (number, dir, done, total) -> {
+            String project = "embedding (" + number + "/" + targets.size() + ") " + targets.get(number - 1).name();
+            if (total == 0) {
+                reportProgress(job, project);
+            } else if (job != null) {
+                // The console gets one line per project; a line per document would bury it.
+                job.phase(project + ", " + done + "/" + total + " documents");
+            }
+        });
     }
 
     /** Records one step of a long job, on the job the browser polls and on the server console. */
@@ -1740,21 +1753,24 @@ public class PortalServer implements PortalReads {
      * from one end and not from the other. Every stage marks it, not only the ones that read the
      * sources, so that there is no stage a user has to remember is the exception.
      *
+     * @param job the job whose phase carries progress to the browser, or {@code null} for none
      * @throws IllegalArgumentException if {@code stage} is none of the known stages
      */
-    private void runBuildStage(Project proj, String stage) throws Exception {
+    private void runBuildStage(Project proj, String stage, com.scivicslab.jobregistry.Job<?> job) throws Exception {
         switch (stage) {
             case "html" -> buildHtmlOrThrow(proj, true);
             case "html-full" -> buildHtmlOrThrow(proj, false);
             case "index" -> BuildStages.reindexAll(proj.projectDir(), false);
             case "embedding" -> {
-                BuildStages.ensureSemanticVectors(java.util.List.of(proj.projectDir()));
+                embedProjects(job, List.of(proj));
                 reloadSemanticIndex();
             }
             case "all" -> {
+                reportProgress(job, "html " + proj.name());
                 buildHtmlOrThrow(proj, false);
+                reportProgress(job, "index " + proj.name());
                 BuildStages.reindexAll(proj.projectDir(), false);
-                BuildStages.ensureSemanticVectors(java.util.List.of(proj.projectDir()));
+                embedProjects(job, List.of(proj));
                 reloadSemanticIndex();
             }
             default -> throw new IllegalArgumentException("Unknown stage: " + stage);
@@ -2760,6 +2776,11 @@ public class PortalServer implements PortalReads {
               }
               return j.labels.length;
             }
+            // Where a running build is, as the server words it, and for how long it has run.
+            function buildProgress(j) {
+              const s = Math.round(j.ms / 1000);
+              return (j.stage || 'starting') + ' - ' + (s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's');
+            }
             async function doAction(name, btn) {
               const action = document.getElementById('action-' + name).value;
               const status = document.getElementById('status-' + name);
@@ -2784,9 +2805,10 @@ public class PortalServer implements PortalReads {
                   const started = await fetch(BASE + '/api/build-async/' + action + '/' + encodeURIComponent(name),
                                               {method: 'POST'});
                   const s0 = await started.json();
+                  refreshImportJobs();   // it is a Batch Job: show it there now
                   let j = s0;
                   while (j.state === 'running') {
-                    status.textContent = action + ' ' + Math.round(j.ms / 1000) + 's...';
+                    status.textContent = buildProgress(j);
                     await new Promise(res => setTimeout(res, 1500));
                     const r2 = await fetch(BASE + '/api/build-status?jobId=' + encodeURIComponent(s0.jobId));
                     j = await r2.json();
@@ -3444,9 +3466,10 @@ public class PortalServer implements PortalReads {
                 // which project and which stage it is on.
                 const started = await fetch(BASE + '/api/update-all-projects-async', {method: 'POST'});
                 const s0 = await started.json();
+                refreshImportJobs();   // it is a Batch Job: show it there now
                 let j = s0;
                 while (j.state === 'running') {
-                  status.textContent = (j.message || 'starting') + ' ' + Math.round(j.ms / 1000) + 's...';
+                  status.textContent = buildProgress(j);
                   await new Promise(res => setTimeout(res, 1500));
                   const r2 = await fetch(BASE + '/api/build-status?jobId=' + encodeURIComponent(s0.jobId));
                   j = await r2.json();
@@ -5131,8 +5154,8 @@ public class PortalServer implements PortalReads {
     private Runnable rebuildAfterImport(Project proj) {
         return () -> {
             try {
-                runBuildStage(proj, "html");
-                runBuildStage(proj, "index");
+                runBuildStage(proj, "html", null);
+                runBuildStage(proj, "index", null);
             } catch (Exception e) {
                 System.err.println("Post-import rebuild failed for " + proj.name() + ": " + e.getMessage());
             }

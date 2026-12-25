@@ -61,12 +61,17 @@ final class SemanticIndexer {
      *
      * @param projectDirs Docusaurus project root directories
      * @param embed       client for the shared embedding server
+     * @param progress    told which project and which document is being worked on
      */
-    static void ensureVectors(List<Path> projectDirs, EmbeddingClient embed) {
-        for (Path projectDir : projectDirs) {
+    static void ensureVectors(List<Path> projectDirs, EmbeddingClient embed, BuildStages.VectorProgress progress) {
+        for (int i = 0; i < projectDirs.size(); i++) {
+            Path projectDir = projectDirs.get(i);
+            int number = i + 1;
+            progress.at(number, projectDir, 0, 0);
             try {
                 BuildStages.inTurn("vectors", projectDir.resolve(EMBED_DIR), () -> {
-                    if (isStale(projectDir)) buildProjectVectors(projectDir, embed);
+                    if (isStale(projectDir)) buildProjectVectors(projectDir, embed,
+                            (done, total) -> progress.at(number, projectDir, done, total));
                     return null;
                 });
             } catch (Exception e) {
@@ -121,8 +126,13 @@ final class SemanticIndexer {
         }
     }
 
+    /** Told how many of a project's documents have been handled, out of how many. */
+    private interface DocumentCount {
+        void at(int done, int total);
+    }
+
     /** Embeds all documents of one project and writes its {@code vectors.bin}. */
-    private static void buildProjectVectors(Path projectDir, EmbeddingClient embed) throws IOException {
+    private static void buildProjectVectors(Path projectDir, EmbeddingClient embed, DocumentCount count) throws IOException {
         List<RawDoc> raw = new ArrayList<>();
         collectProject(projectDir, raw);
         if (raw.isEmpty()) {
@@ -130,7 +140,9 @@ final class SemanticIndexer {
         }
         List<DocVec> docs = new ArrayList<>(raw.size());
         int failed = 0;
+        int handled = 0;
         for (RawDoc d : raw) {
+            count.at(handled++, raw.size());
             boolean hasDesc = d.description() != null && !d.description().isBlank();
             // (v') Embed the authored frontmatter description when present — a short, single-shot,
             // sharp vector that fits the embedding model's input limit and does not blur the topic
@@ -145,6 +157,7 @@ final class SemanticIndexer {
             String summary = hasDesc ? d.description() : summarize(d.body);
             docs.add(new DocVec(d.path, d.title, d.locale, summary, d.docId(), d.srcPath(), vec));
         }
+        count.at(raw.size(), raw.size());
         if (docs.isEmpty()) {
             // Every embedding failed (likely the server is down): do NOT write an empty
             // file, so the cache stays "stale" and is retried on the next run.

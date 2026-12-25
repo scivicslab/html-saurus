@@ -1,18 +1,23 @@
 package com.scivicslab.htmlsaurus;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Unit tests for the pure (no network) helpers of {@link SemanticIndexer}:
- * chunking and mean-pooling. Reading Lucene indexes and calling the embedding
- * server are integration concerns and are not exercised here.
+ * chunking and mean-pooling; and for the progress it reports, against a stub
+ * that answers in place of the embedding server.
  */
 class SemanticIndexerTest {
 
@@ -81,5 +86,50 @@ class SemanticIndexerTest {
     @Test
     void readVectors_missingFile_returnsNull() {
         assertNull(SemanticIndexer.readVectors(Path.of("/no/such/vectors.bin")));
+    }
+
+    @Test
+    void ensureVectors_reportsEachProjectAndEachDocument(@TempDir Path works) throws Exception {
+        List<Path> projects = List.of(indexedProject(works, "one", 1), indexedProject(works, "three", 3));
+        HttpServer stub = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        stub.createContext("/v1/embeddings", ex -> {
+            ex.getRequestBody().readAllBytes();
+            byte[] out = "{\"data\":[{\"index\":0,\"embedding\":[1.0,0.0]}]}".getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, out.length);
+            ex.getResponseBody().write(out);
+            ex.close();
+        });
+        stub.start();
+        try {
+            EmbeddingClient embed = new EmbeddingClient("http://localhost:" + stub.getAddress().getPort());
+            List<String> seen = new ArrayList<>();
+            BuildStages.VectorProgress progress = (number, project, done, total) ->
+                    seen.add(number + " " + project.getFileName() + " " + done + "/" + total);
+
+            SemanticIndexer.ensureVectors(projects, embed, progress);
+            assertEquals(List.of("1 one 0/0", "1 one 0/1", "1 one 1/1",
+                    "2 three 0/0", "2 three 0/3", "2 three 1/3", "2 three 2/3", "2 three 3/3"), seen);
+            assertEquals(3, SemanticIndexer.readVectors(projects.get(1).resolve(SemanticIndexer.EMBED_DIR)
+                    .resolve(SemanticIndexer.VECTORS_FILE)).size());
+
+            // Up to date now: each project is passed by, and no document is embedded again.
+            seen.clear();
+            SemanticIndexer.ensureVectors(projects, embed, progress);
+            assertEquals(List.of("1 one 0/0", "2 three 0/0"), seen);
+        } finally {
+            stub.stop(0);
+        }
+    }
+
+    private static Path indexedProject(Path works, String name, int documents) throws Exception {
+        Path project = works.resolve(name);
+        Files.createDirectories(project.resolve("docs"));
+        Files.writeString(project.resolve("docusaurus.config.js"), "module.exports = {};");
+        for (int i = 1; i <= documents; i++) {
+            Files.writeString(project.resolve("docs/Page" + i + ".md"), "---\ntitle: Page" + i + "\n---\n\nText " + i + ".\n");
+        }
+        BuildStages.build(project.resolve("docs"), project.resolve("static-html"), false);
+        BuildStages.reindexAll(project, false);
+        return project;
     }
 }
