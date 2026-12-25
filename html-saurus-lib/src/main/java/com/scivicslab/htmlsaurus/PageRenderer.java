@@ -500,7 +500,7 @@ class PageRenderer {
             <p>語を空白で区切ると、その全てを含むページだけが出ます。</p>
             <ul>
               <li><code>slurm gcc</code><span>両方を含むページ</span></li>
-              <li><code>Slurm_260401_oo01</code><span>_ でつないだ文書idは切り分けずに探す。その文書、idの一部が一致する文書、そのidを引用している文書の順に出る</span></li>
+              <li><code>Slurm_260401_oo01</code><span>_ でつないだ文書idは切り分けずに探す。その文書、idがその語で始まる文書、そのidを引用している文書の順に出る</span></li>
               <li><code>slurm OR gcc</code><span>どちらかを含むページ</span></li>
               <li><code>slurm NOT queue</code><span>slurm を含み queue を含まないページ</span></li>
               <li><code>(slurm OR gcc) AND module</code><span>括弧でまとめる</span></li>
@@ -513,7 +513,7 @@ class PageRenderer {
             <ul>
               <li><code>title_idx</code><span>ページの題名</span></li>
               <li><code>body</code><span>ページの本文</span></li>
-              <li><code>path_tokens</code><span>アドレスを / で区切った各語。ブログの記事は <code>blog</code> で始まる</span></li>
+              <li><code>path_tokens</code><span>アドレスを / で区切った各部分の名前。名前の全体か、_ までの先頭を書く。ブログの記事は <code>blog</code> で始まる</span></li>
               <li><code>doc_id_idx</code><span>文書id</span></li>
               <li><code>tags</code><span>ブログの記事に付いたタグ</span></li>
             </ul>
@@ -535,7 +535,7 @@ class PageRenderer {
             <p>Words separated by spaces all have to appear on a page for it to be listed.</p>
             <ul>
               <li><code>slurm gcc</code><span>pages holding both</span></li>
-              <li><code>Slurm_260401_oo01</code><span>a document id, joined by _, is looked up whole: first that document, then those whose id has it as a part, then those that cite it</span></li>
+              <li><code>Slurm_260401_oo01</code><span>a document id, joined by _, is looked up whole: first that document, then those whose id begins with it, then those that cite it</span></li>
               <li><code>slurm OR gcc</code><span>pages holding either</span></li>
               <li><code>slurm NOT queue</code><span>pages holding slurm but not queue</span></li>
               <li><code>(slurm OR gcc) AND module</code><span>parentheses group</span></li>
@@ -548,7 +548,7 @@ class PageRenderer {
             <ul>
               <li><code>title_idx</code><span>the page's title</span></li>
               <li><code>body</code><span>the page's text</span></li>
-              <li><code>path_tokens</code><span>each word of the address, split on /; a post's begins with <code>blog</code></span></li>
+              <li><code>path_tokens</code><span>each name in the address, split on /, written whole or up to an _; a post's begins with <code>blog</code></span></li>
               <li><code>doc_id_idx</code><span>the document id</span></li>
               <li><code>tags</code><span>the tags on a blog post</span></li>
             </ul>

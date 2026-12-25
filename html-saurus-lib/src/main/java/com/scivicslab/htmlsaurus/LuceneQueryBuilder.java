@@ -1,6 +1,7 @@
 package com.scivicslab.htmlsaurus;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.apache.lucene.analysis.Analyzer;
@@ -25,7 +26,8 @@ import org.apache.lucene.search.TermQuery;
  *
  * <p>A name such as a document id ({@link DocIdWords}) is not taken apart. It selects, in this order and
  * above every page that only ordinary words select: the pages that have the name, the pages whose id or
- * address has its parts in a row, and the pages that mention it. Nothing else matches it.
+ * address has it as a directory's name or begins with it ({@code FrameIpv4_261021}), and the pages that
+ * mention it. Nothing else matches it.
  *
  * <p>Lucene's own notation (fields, quotes, {@code OR}, {@code NOT}, {@code *}, {@code ^}) works as the
  * search page's help says.
@@ -54,12 +56,12 @@ final class LuceneQueryBuilder {
         "tags", 2.0f,
         "body", 1.0f);
 
-    /** The fields the index splits at underscores. */
-    private static final List<String> SPLIT_FIELDS = List.of("doc_id_idx", "path_tokens");
+    /** The fields that hold whole names; a word matches the names it is or begins ({@link Parser#beginning}). */
+    private static final List<String> NAME_FIELDS = List.of("doc_id_idx", "path_tokens");
 
     // What a name adds to a page's score. The steps are wider than any sum of ordinary matches.
     private static final float HAS_NAME = 1_000_000f;
-    private static final float HAS_PARTS = 100_000f;
+    private static final float HAS_BEGINNING = 100_000f;
     private static final float MENTIONS = 10_000f;
 
     private LuceneQueryBuilder() {
@@ -79,11 +81,11 @@ final class LuceneQueryBuilder {
     }
 
     /**
-     * How a page with this score matched a name: 3 it has the name, 2 its parts, 1 it mentions the name,
+     * How a page with this score matched a name: 3 it has the name, 2 its beginning, 1 it mentions the name,
      * 0 not at all. Orders the results of separate searches, whose scores cannot be compared otherwise.
      */
     static int nameRank(float score) {
-        return score >= HAS_NAME ? 3 : score >= HAS_PARTS ? 2 : score >= MENTIONS ? 1 : 0;
+        return score >= HAS_NAME ? 3 : score >= HAS_BEGINNING ? 2 : score >= MENTIONS ? 1 : 0;
     }
 
     private static final class Parser extends MultiFieldQueryParser {
@@ -95,8 +97,7 @@ final class LuceneQueryBuilder {
         @Override
         protected Query getFieldQuery(String field, String text, boolean quoted) throws ParseException {
             if (field != null) {
-                boolean inARow = quoted || SPLIT_FIELDS.contains(field) && text.contains("_");
-                return super.getFieldQuery(field, text, inARow);
+                return NAME_FIELDS.contains(field) ? beginning(field, text) : super.getFieldQuery(field, text, quoted);
             }
             String name = DocIdWords.of(text);
             return name != null ? nameQuery(name) : wordQuery(text, quoted);
@@ -114,30 +115,36 @@ final class LuceneQueryBuilder {
             if (super.getFieldQuery("body", text, quoted) == null) return null;
             BooleanQuery.Builder any = new BooleanQuery.Builder();
             for (String f : FIELDS) {
-                Query q = super.getFieldQuery(f, text, quoted);
+                Query q = NAME_FIELDS.contains(f) ? beginning(f, text) : super.getFieldQuery(f, text, quoted);
                 if (q != null) any.add(new BoostQuery(q, BOOSTS.get(f)), BooleanClause.Occur.SHOULD);
             }
             return any.build();
         }
 
-        private Query nameQuery(String name) throws ParseException {
+        private static Query nameQuery(String name) {
             BooleanQuery.Builder any = new BooleanQuery.Builder();
             any.add(step(new TermQuery(new Term(SearchIndexer.EXACT_ID, name)), HAS_NAME), BooleanClause.Occur.SHOULD);
-            BooleanQuery.Builder parts = new BooleanQuery.Builder();
-            for (String f : SPLIT_FIELDS) {
-                Query q = super.getFieldQuery(f, name, true);
-                if (q != null) parts.add(q, BooleanClause.Occur.SHOULD);
-            }
-            any.add(step(parts.build(), HAS_PARTS), BooleanClause.Occur.SHOULD);
+            BooleanQuery.Builder begins = new BooleanQuery.Builder();
+            for (String f : NAME_FIELDS) begins.add(beginning(f, name), BooleanClause.Occur.SHOULD);
+            any.add(step(begins.build(), HAS_BEGINNING), BooleanClause.Occur.SHOULD);
             any.add(step(new TermQuery(new Term(SearchIndexer.MENTIONED_IDS, name)), MENTIONS), BooleanClause.Occur.SHOULD);
             return any.build();
         }
 
-        /** {@code FrameIpv4_26*}: the beginning of a name, which no field that splits names could match. */
+        /** The names in {@code field} that are {@code text}, or go on after it with an underscore. */
+        private static Query beginning(String field, String text) {
+            String name = text.toLowerCase(Locale.ROOT);
+            return new BooleanQuery.Builder()
+                    .add(new TermQuery(new Term(field, name)), BooleanClause.Occur.SHOULD)
+                    .add(new PrefixQuery(new Term(field, name + "_")), BooleanClause.Occur.SHOULD)
+                    .build();
+        }
+
+        /** {@code FrameIpv4_26*}: the beginning of a name, wherever it ends. */
         @Override
         protected Query getPrefixQuery(String field, String text) throws ParseException {
             if (field != null || !text.contains("_")) return super.getPrefixQuery(field, text);
-            String start = DocIdWords.withoutOrder(text).toLowerCase(java.util.Locale.ROOT);
+            String start = DocIdWords.withoutOrder(text).toLowerCase(Locale.ROOT);
             return new BooleanQuery.Builder()
                     .add(step(new PrefixQuery(new Term(SearchIndexer.EXACT_ID, start)), HAS_NAME), BooleanClause.Occur.SHOULD)
                     .add(step(new PrefixQuery(new Term(SearchIndexer.MENTIONED_IDS, start)), MENTIONS), BooleanClause.Occur.SHOULD)
