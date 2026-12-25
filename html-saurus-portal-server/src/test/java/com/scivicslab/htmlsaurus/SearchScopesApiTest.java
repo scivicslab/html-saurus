@@ -148,15 +148,18 @@ class SearchScopesApiTest {
     }
 
     @Test
-    void theSearchTabHoldsTheSearchFormAndTheScopes() throws Exception {
+    void advancedSearchHoldsTheSearchFormAndTheScopes_andProjectsStartsWithTheOneLineSearch() throws Exception {
         String page = send("GET", "/", null).body();
-        int searchPanel = page.indexOf("id=\"tab-search\"");
+        int searchPanel = page.indexOf("id=\"tab-advanced-search\"");
         int projectsPanel = page.indexOf("id=\"tab-projects\"");
-        assertTrue(searchPanel > 0 && projectsPanel > searchPanel, "a Search tab before the Projects tab");
+        assertTrue(searchPanel > 0 && projectsPanel > searchPanel, "an Advanced Search panel before the Projects panel in the markup");
         assertTrue(page.indexOf("id=\"search-input\"") > searchPanel && page.indexOf("id=\"search-input\"") < projectsPanel,
-                "the search form is in the Search tab");
+                "the search form is in the Advanced Search panel");
         assertTrue(page.indexOf("+ Add search category") > searchPanel && page.indexOf("+ Add search category") < projectsPanel,
                 "the button that adds a category");
         assertTrue(page.indexOf("id=\"scope-list\"") > searchPanel, "the list the categories and Everything else are drawn in");
+        int simple = page.indexOf("id=\"simple-search-input\"");
+        assertTrue(simple > projectsPanel && simple < page.indexOf("<h2>Projects</h2>"),
+                "the one-line search comes before the project list");
     }
 }

@@ -75,19 +75,23 @@ public class MergedPortalE2E {
             page.navigate(base + "/");
             page.waitForSelector("#pane-menu");
 
-            // The dropdown menu offers every panel, Search first, and shows the Search panel on a fresh browser.
+            // The dropdown menu offers every panel, Projects first, and shows the Projects panel on a fresh browser.
             List<String> options = page.locator("#pane-menu option").allInnerTexts();
-            check(options.equals(List.of("Search", "Projects", "Import", "Batch Job", "Export", "Revise")),
-                    "the left pane's menu lists Search first and the five other panels", options.toString());
-            check("search".equals(page.inputValue("#pane-menu")), "Search is the panel shown on a fresh browser", page.inputValue("#pane-menu"));
-            check(page.isVisible("#tab-search") && !page.isVisible("#tab-projects") && !page.isVisible("#tab-revise"),
-                    "only the Search panel is visible", "search=" + page.isVisible("#tab-search"));
+            check(options.equals(List.of("Projects", "Advanced Search", "Import", "Batch Job", "Export", "Revise")),
+                    "the left pane's menu lists Projects first and the five other panels", options.toString());
+            check("projects".equals(page.inputValue("#pane-menu")), "Projects is the panel shown on a fresh browser", page.inputValue("#pane-menu"));
+            check(page.isVisible("#tab-projects") && !page.isVisible("#tab-advanced-search") && !page.isVisible("#tab-revise"),
+                    "only the Projects panel is visible", "projects=" + page.isVisible("#tab-projects"));
             check(page.locator(".tab-btn").count() == 0, "no row of tab buttons is left beside the menu", "" + page.locator(".tab-btn").count());
-            check(page.isVisible("#search-input") && page.isVisible("#scope-list"), "the Search panel holds the form and the scopes", "");
+            check(page.isVisible("#simple-search-input") && !page.isVisible("#search-input"),
+                    "the Projects panel starts with the one-line search", "");
+            page.selectOption("#pane-menu", "advanced-search");
+            check(page.isVisible("#tab-advanced-search") && !page.isVisible("#tab-projects"), "Advanced Search opens from the menu", "");
+            check(page.isVisible("#search-input") && page.isVisible("#scope-list"), "the Advanced Search panel holds the form and the scopes", "");
 
             // Each panel opens from the menu; the Projects list is the two-level one.
             page.selectOption("#pane-menu", "projects");
-            check(page.isVisible("#tab-projects") && !page.isVisible("#tab-search"), "Projects opens from the menu", "");
+            check(page.isVisible("#tab-projects") && !page.isVisible("#tab-advanced-search"), "Projects opens from the menu", "");
             check(page.locator("details.project-series").count() == 1 && page.locator("details.project-series summary").innerText().startsWith("guide"),
                     "the Projects panel groups guide1 and guide2 as a series and lists beta alone",
                     page.locator("#tab-projects").innerText());
@@ -105,7 +109,12 @@ public class MergedPortalE2E {
             page.reload();
             page.waitForSelector("#pane-menu");
             check("revise".equals(page.inputValue("#pane-menu")) && page.isVisible("#tab-revise"), "a reload keeps the chosen panel", page.inputValue("#pane-menu"));
-            page.selectOption("#pane-menu", "search");
+            // "search" is what a browser stored before the panel became Advanced Search.
+            page.evaluate("localStorage.setItem('portal-active-tab', 'search')");
+            page.reload();
+            page.waitForSelector("#pane-menu");
+            check("projects".equals(page.inputValue("#pane-menu")) && page.isVisible("#tab-projects"),
+                    "a browser that stored the old Search panel opens Projects", page.inputValue("#pane-menu"));
 
             // Search scopes through the browser: a ticked category narrows the keyword search in the right pane.
             String scopes = send(base, "GET", "/api/search-scopes", null);
@@ -113,6 +122,7 @@ public class MergedPortalE2E {
             String added = send(base, "POST", "/api/search-scopes", "{\"name\":\"Install\",\"query\":\"path_idx:\\\\/guide1\\\\/*\"}");
             check(added.contains("\"id\":\"c1\""), "a search category can be added", added);
             page.reload();
+            page.selectOption("#pane-menu", "advanced-search");
             page.waitForSelector(".scope-cb");
             check(page.locator(".scope-cb").count() == 2, "the category and Everything else are listed", "" + page.locator(".scope-cb").count());
 
@@ -123,6 +133,21 @@ public class MergedPortalE2E {
                     "a ticked category narrows the search to its pages", narrowed);
             String rest = searchIn(page, "needle", List.of("rest"));
             check(!rest.contains("Install") && rest.contains("Daily") && rest.contains("Intro"), "Everything else is the pages no category selects", rest);
+
+            // The one-line search looks in every page, whatever is ticked in Advanced Search.
+            searchIn(page, "needle", List.of("c1"));
+            for (boolean enter : new boolean[] {true, false}) {
+                String how = enter ? "Enter" : "the button";
+                page.evaluate("document.getElementById('doc-frame').src = 'about:blank'");
+                page.selectOption("#pane-menu", "projects");
+                page.fill("#simple-search-input", "needle");
+                if (enter) page.press("#simple-search-input", "Enter"); else page.click("#simple-search-btn");
+                String simple = resultsInFrame(page);
+                check(simple.contains("Install") && simple.contains("Daily") && simple.contains("Intro"),
+                        "the one-line search finds every page with " + how + " while a category is ticked", simple);
+                check(page.isVisible("#tab-projects"), "the project list stays on screen after a search with " + how, "");
+            }
+            if (args.length > 0) page.screenshot(new Page.ScreenshotOptions().setPath(Path.of(args[0])));
             check(errors.isEmpty(), "no script error on the page", errors.toString());
             browser.close();
         } finally {
@@ -132,15 +157,20 @@ public class MergedPortalE2E {
         System.exit(failures == 0 ? 0 : 1);
     }
 
-    /** Ticks exactly {@code ids}, searches in the Search panel, and returns the text of the results in the right pane. */
+    /** Ticks exactly {@code ids}, searches in the Advanced Search panel, and returns the text of the results in the right pane. */
     static String searchIn(Page page, String text, List<String> ids) {
-        page.selectOption("#pane-menu", "search");
+        page.selectOption("#pane-menu", "advanced-search");
         for (var cb : page.locator(".scope-cb").all()) {
             boolean want = ids.contains(cb.getAttribute("value"));
             if (cb.isChecked() != want) cb.setChecked(want);
         }
         page.fill("#search-input", text);
         page.click("#search-btn");
+        return resultsInFrame(page);
+    }
+
+    /** Waits for the results in the right pane and returns their text. */
+    static String resultsInFrame(Page page) {
         // Polled from here: the portal's content security policy does not allow the string form of waitForFunction.
         Frame frame = null;
         String body = "";

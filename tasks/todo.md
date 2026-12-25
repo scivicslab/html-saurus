@@ -1,3 +1,12 @@
+# Projects の画面に簡易の検索欄、Search の画面を Advanced Search に（2026-12-25）
+
+- [x] メニューは Projects、Advanced Search の順。初めて開いたときの画面は Projects
+- [x] 簡易の検索欄は Keyword、全ページ。Advanced Search の Scope の印は効かせない
+- [x] 全テスト: lib 365、build-only 4、production-server 55、portal-server 429、失敗 0。変更前の画面では `SearchScopesApiTest` の 1 件と `MergedPortalE2E` が失敗する
+- [x] E2E: `MergedPortalE2E` 全項目、`PortalSearchE2E` 22 件、`ImportTabE2E text` 6 件。前から失敗していた T-0 も通るようになった
+
+---
+
 # `docs/`、`i18n/`、`html-saurus.yaml` だけのプロジェクト（2026-12-23）
 
 - [x] Docusaurus の設定ファイルがあればそれを読み、無いときだけ `html-saurus.yaml` を読む（`SiteYaml`）
