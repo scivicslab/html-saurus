@@ -109,6 +109,40 @@ class SearchScopesTest {
     }
 
     @Test
+    void anExcludedScopeLeavesEveryOtherPage() throws Exception {
+        var scopes = books().add("Chapter 9", CHAPTER9, BASE);
+        assertEquals(1, count(scopes.filter(List.of("-c1"), BASE)), "only Notes is outside Books");
+        assertEquals(2, count(scopes.filter(List.of("-c2"), BASE)), "Chapter 8 and Notes");
+    }
+
+    @Test
+    void excludingTakesPagesAwayFromAScopeSearchedIn() throws Exception {
+        var scopes = books().add("Chapter 9", CHAPTER9, BASE);
+        assertEquals(1, count(scopes.filter(List.of("c1", "-c2"), BASE)), "Books without Chapter 9");
+        assertEquals(0, count(scopes.filter(List.of("c2", "-c1"), BASE)), "Chapter 9 is wholly inside Books");
+    }
+
+    @Test
+    void excludingTheRestLeavesThePagesOfTheStoredScopes() throws Exception {
+        assertEquals(2, count(books().filter(List.of("-" + SearchScopes.REST_ID), BASE)));
+    }
+
+    @Test
+    void anExcludedIdThatNamesNoScopeIsIgnored() throws Exception {
+        assertNull(books().filter(Set.of("-gone"), BASE));
+    }
+
+    @Test
+    void theChoiceIsDescribedInWords() throws Exception {
+        var scopes = books().add("Notes", "path_idx:\\/proj\\/Notes\\/*", BASE);
+        assertEquals("", scopes.describe(List.of()));
+        assertEquals("", scopes.describe(List.of("gone", "-gone")));
+        assertEquals("in Books, Notes", scopes.describe(List.of("c2", "c1")));
+        assertEquals("excluding Books", scopes.describe(List.of("-c1")));
+        assertEquals("in Everything else, excluding Books", scopes.describe(List.of("rest", "-c1")));
+    }
+
+    @Test
     void aQueryThatCannotBeParsedIsRefused() {
         assertThrows(ParseException.class, () -> SearchScopes.empty().add("Broken", "path_idx:(", BASE));
         assertThrows(IllegalArgumentException.class, () -> SearchScopes.empty().add(" ", BOOKS, BASE));

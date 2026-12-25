@@ -1926,15 +1926,25 @@ public class PortalServer implements PortalReads {
                              background: var(--bg-secondary); color: var(--text-primary);
                              border: 1px solid var(--border-color); border-radius: 4px; }
                 .tab-panel[hidden] { display: none; }
-                #simple-search { display: flex; gap: 0.5rem; margin-bottom: 1.25rem; }
-                #simple-search-input { flex: 1 1 auto; min-width: 0; padding: 0.4rem 0.6rem; border-radius: 6px;
+                #simple-search { margin-bottom: 1.25rem; }
+                #simple-search-input { width: 100%%; padding: 0.5rem 0.65rem; border-radius: 6px;
                   border: 1px solid var(--border-color); background: var(--bg-tertiary);
-                  color: var(--text-primary); font-size: 0.875rem; }
+                  color: var(--text-primary); font-size: 0.875rem; resize: vertical;
+                  font-family: inherit; line-height: 1.5; }
+                .simple-search-row { margin-top: 0.4rem; display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
+                .search-types { display: flex; gap: 0.6rem; align-items: center;
+                  font-size: 0.8rem; color: var(--text-secondary); }
+                .search-types label { cursor: pointer; }
+                .search-types input { margin-right: 0.15rem; }
+                #simple-search-status { font-size: 0.8rem; color: var(--text-secondary); }
                 .scope-list { display: flex; flex-direction: column; gap: 0.35rem; margin: 0.4rem 0 0.6rem; }
                 .scope-row { display: flex; align-items: flex-start; gap: 0.4rem; font-size: 0.85rem;
                              color: var(--text-primary); }
-                .scope-row label { cursor: pointer; flex: 1 1 auto; word-break: break-all; }
-                .scope-query { display: block; margin-left: 1.3rem; font-family: monospace; font-size: 0.72rem;
+                .scope-row label { cursor: pointer; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+                .scope-mode { flex: 0 0 auto; padding: 0.15rem 0.25rem; font-size: 0.8rem; border-radius: 4px;
+                              border: 1px solid var(--border-color); background: var(--bg-tertiary);
+                              color: var(--text-primary); }
+                .scope-query { display: block; font-family: monospace; font-size: 0.72rem;
                                color: var(--text-secondary); }
                 .scope-remove { flex: 0 0 auto; }
                 #scope-form { margin-top: 0.5rem; }
@@ -2092,7 +2102,8 @@ public class PortalServer implements PortalReads {
               </div>
               <h2>Scope</h2>
               <p style="font-size:0.8rem;color:var(--text-secondary);margin:0.4rem 0;">
-                Tick categories to search only those pages. Nothing ticked searches every page.</p>
+                Only searches in the pages of that category; Exclude searches without them.
+                With No filter everywhere, every page is searched.</p>
               <div class="scope-list" id="scope-list"></div>
               <button class="btn" id="scope-add-toggle" onclick="toggleScopeForm()">+ Add search category</button>
               <span class="build-status" id="scope-status" style="margin-left:0.5rem;"></span>
@@ -2108,9 +2119,17 @@ public class PortalServer implements PortalReads {
               </div>
               <div class="tab-panel" id="tab-projects">
               <form id="simple-search" role="search">
-                <input type="search" id="simple-search-input" placeholder="Search all pages..."
-                       aria-label="Search all pages">
-                <button class="btn" id="simple-search-btn" type="submit">Search</button>
+                <textarea id="simple-search-input" rows="3" placeholder="Search all pages..."
+                          aria-label="Search all pages" title="Shift+Enter searches"></textarea>
+                <div class="simple-search-row">
+                  <button class="btn" id="simple-search-btn" type="submit">Search</button>
+                  <span class="search-types">
+                    <label><input type="radio" name="simple-search-type" value="fulltext" checked>Keyword</label>
+                    <label><input type="radio" name="simple-search-type" value="tfidf">TF-IDF</label>
+                    <label><input type="radio" name="simple-search-type" value="embedding">Embedding</label>
+                  </span>
+                  <span id="simple-search-status"></span>
+                </div>
               </form>
               <h2>Projects</h2>
               <div class="project-actions-all">
@@ -2766,32 +2785,39 @@ public class PortalServer implements PortalReads {
               btn.disabled = false;
               btn.textContent = label;
             }
-            document.getElementById('search-input').addEventListener('keydown', function(e) {
-              if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); doSearch(); }
-            });
-            // The one-line search above the project list: keywords, every page. The categories ticked in
-            // Advanced Search are not applied, since they are not visible here.
+            // Both search forms: plain Enter is a newline in the text, Shift+Enter searches.
+            function searchOnShiftEnter(id, run) {
+              document.getElementById(id).addEventListener('keydown', function(e) {
+                if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); run(); }
+              });
+            }
+            // The search above the project list: every page, whatever is chosen in Advanced Search,
+            // since those choices are not visible here.
+            function doSimpleSearch() { runSearch('simple-search-input', 'simple-search-type', 'simple-search-status', ''); }
+            // Advanced Search: the same search, narrowed by the categories chosen under Scope.
+            function doSearch() { runSearch('search-input', 'search-type', 'search-status', chosenScopes().join(',')); }
+            searchOnShiftEnter('simple-search-input', doSimpleSearch);
+            searchOnShiftEnter('search-input', doSearch);
             document.getElementById('simple-search').addEventListener('submit', function(e) {
               e.preventDefault();
-              const text = document.getElementById('simple-search-input').value.trim();
-              if (!text) return;
-              const ph = document.getElementById('doc-placeholder');
-              if (ph) ph.style.display = 'none';
-              loadInFrame('/search?q=' + encodeURIComponent(text));
+              doSimpleSearch();
             });
-            // Advanced Search: one form, three search types (each always searches every locale). Server endpoints:
+            // Three search types (each always searches every locale). Server endpoints:
             //   fulltext  -> GET  /search?q=          (Lucene full-text)
             //   tfidf     -> POST /find-related (text) (Lucene MoreLikeThis)
             //   embedding -> GET  /search-semantic?q= (vector similarity)
-            function doSearch() {
-              const status = document.getElementById('search-status');
-              const text = document.getElementById('search-input').value.trim();
-              if (!text) { status.textContent = 'Please enter some text.'; return; }
+            function runSearch(inputId, typeName, statusId, scopes) {
+              const status = document.getElementById(statusId);
+              const text = document.getElementById(inputId).value.trim();
+              if (!text) {
+                status.textContent = 'Please enter some text.';
+                status.style.color = 'var(--text-secondary)';
+                return;
+              }
               const ph = document.getElementById('doc-placeholder');
               if (ph) ph.style.display = 'none';
-              const typeEl = document.querySelector('input[name="search-type"]:checked');
+              const typeEl = document.querySelector('input[name="' + typeName + '"]:checked');
               const type = typeEl ? typeEl.value : 'fulltext';
-              const scopes = checkedScopeIds().join(',');
               const scopeQuery = scopes ? '&scopes=' + encodeURIComponent(scopes) : '';
               if (type === 'fulltext') {
                 loadInFrame('/search?q=' + encodeURIComponent(text) + scopeQuery);
@@ -2814,14 +2840,16 @@ public class PortalServer implements PortalReads {
               status.textContent = 'Showing results in the right pane.';
               status.style.color = 'var(--accent-green)';
             }
-            // ---- Search scopes: tick categories to narrow a search to part of the documents ----
+            // ---- Search scopes: search only in a category, or without it ----
             function scopeStatus(msg, bad) {
               var el = document.getElementById('scope-status');
               el.textContent = msg || '';
               el.style.color = bad ? '#e55' : 'var(--text-secondary)';
             }
-            function checkedScopeIds() {
-              return Array.prototype.map.call(document.querySelectorAll('.scope-cb:checked'), function(c) { return c.value; });
+            // "c1" for a category set to Only, "-c1" for one set to Exclude: the server's scopes parameter.
+            function chosenScopes() {
+              return Array.prototype.filter.call(document.querySelectorAll('.scope-mode'), function(m) { return m.value; })
+                .map(function(m) { return (m.value === 'exclude' ? '-' : '') + m.dataset.id; });
             }
             function renderScopes(data) {
               var saved = [];
@@ -2833,11 +2861,13 @@ public class PortalServer implements PortalReads {
               rows.forEach(function(r) {
                 var row = document.createElement('div'); row.className = 'scope-row';
                 var label = document.createElement('label');
-                var cb = document.createElement('input'); cb.type = 'checkbox'; cb.className = 'scope-cb'; cb.value = r.id;
-                cb.checked = saved.indexOf(r.id) >= 0;
-                cb.addEventListener('change', function() { localStorage.setItem('portal-scopes-ticked', JSON.stringify(checkedScopeIds())); });
-                label.appendChild(cb);
-                label.appendChild(document.createTextNode(' ' + r.name));
+                var mode = document.createElement('select'); mode.className = 'scope-mode'; mode.dataset.id = r.id;
+                mode.id = 'scope-mode-' + r.id; label.htmlFor = mode.id;
+                [['', 'No filter'], ['only', 'Only'], ['exclude', 'Exclude']].forEach(function(o) { mode.add(new Option(o[1], o[0])); });
+                mode.value = saved.indexOf(r.id) >= 0 ? 'only' : saved.indexOf('-' + r.id) >= 0 ? 'exclude' : '';
+                mode.addEventListener('change', function() { localStorage.setItem('portal-scopes-ticked', JSON.stringify(chosenScopes())); });
+                row.appendChild(mode);
+                label.appendChild(document.createTextNode(r.name));
                 var q = document.createElement('span'); q.className = 'scope-query'; q.textContent = r.query;
                 label.appendChild(q);
                 row.appendChild(label);
@@ -3672,15 +3702,16 @@ public class PortalServer implements PortalReads {
             </header>
             <main>
             """.formatted(escHtml(q)).replace("YADOC_BASE_PATH", base.prefix()));
-        sb.append(RelatedDocsView.searchWidgetBlock(q, "fulltext", true));
+        sb.append(RelatedDocsView.searchWidgetBlock(q, "fulltext", true, scopesParam));
 
         if (q.isBlank()) {
             sb.append("<p class=\"no-results\">Please enter a search query.</p>\n");
         } else {
             sb.append("<p class=\"result-count\"><strong>").append(total)
               .append("</strong> result(s) for &ldquo;").append(escHtml(q)).append("&rdquo;");
-            if (!scopesParam.isBlank())
-                sb.append(" &mdash; in ").append(escHtml(scopeLabel(scopeIds(scopesParam))));
+            String narrowedTo = scopeLabel(scopesParam);
+            if (!narrowedTo.isBlank())
+                sb.append(" &mdash; ").append(escHtml(narrowedTo));
             if (totalPages > 1)
                 sb.append(" &mdash; page ").append(page).append(" / ").append(totalPages);
             sb.append("</p>\n");
@@ -3746,42 +3777,23 @@ public class PortalServer implements PortalReads {
     }
 
     /**
-     * The query that selects the pages of the ticked scopes.
+     * The query that selects the pages the chosen scopes leave to search in ({@link SearchScopes#filter}).
      *
-     * @return the filter, or {@code null} when no scope is ticked: every page
+     * @return the filter, or {@code null} when no scope is chosen: every page
      */
     private org.apache.lucene.search.Query scopeFilter(List<String> ids) throws Exception {
         if (ids.isEmpty()) return null;
         return SearchScopesStore.call(scopesStore, SearchScopesStore::read).filter(ids, scopeBase());
     }
 
-    /** The names of the ticked scopes, for the line that tells a result list what it was narrowed to. */
-    private String scopeLabel(List<String> ids) {
+    /** What the chosen scopes narrow a search to, for the line of a result list that says so; "" for no narrowing. */
+    private String scopeLabel(String scopesParam) {
+        List<String> ids = scopeIds(scopesParam);
         try {
-            List<String> names = new ArrayList<>();
-            for (var c : SearchScopesStore.call(scopesStore, SearchScopesStore::read).categories()) {
-                if (ids.contains(c.id())) names.add(c.name());
-            }
-            if (ids.contains(SearchScopes.REST_ID)) names.add(SearchScopes.REST_NAME);
-            return String.join(", ", names);
+            return SearchScopesStore.call(scopesStore, SearchScopesStore::read).describe(ids);
         } catch (Exception e) {
-            return String.join(", ", ids);
+            return "in " + String.join(", ", ids);
         }
-    }
-
-    /**
-     * Keeps the hits whose served path the ticked scopes select. The keyword search narrows inside its query;
-     * the TF-IDF and embedding searches rank on their own, so their hits are narrowed afterwards.
-     */
-    private List<Map<String, String>> inScopes(List<Map<String, String>> hits, String scopesParam) throws Exception {
-        var filter = scopeFilter(scopeIds(scopesParam));
-        if (filter == null) return hits;
-        Set<String> allowed = allowedPaths(filter);
-        List<Map<String, String>> kept = new ArrayList<>();
-        for (var hit : hits) {
-            if (allowed.contains(hit.getOrDefault("path", ""))) kept.add(hit);
-        }
-        return kept;
     }
 
     /** The served path ({@code /project/page/}) of every page the filter selects, across all projects and locales. */
@@ -4196,7 +4208,7 @@ public class PortalServer implements PortalReads {
         String q = queryParam(ex, "q");
         try {
             RelatedDocsView.writeJsonText(ex, RelatedDocsView.hitsJson(
-                    inScopes(semanticSearch(q == null ? "" : q), queryParam(ex, "scopes"))));
+                    semanticSearch(q == null ? "" : q, scopeFilter(scopeIds(queryParam(ex, "scopes"))))));
         } catch (Exception e) {
             respond(ex, 500, "text/plain", "The search scopes cannot be used: " + e.getMessage());
         }
@@ -4205,18 +4217,28 @@ public class PortalServer implements PortalReads {
     /** GET /search-semantic?q=... — semantic search results page (with a query box). */
     private void handleSearchSemanticPage(HttpExchange ex) throws IOException {
         String q = queryParam(ex, "q");
+        String scopesParam = queryParam(ex, "scopes");
         List<Map<String, String>> hits;
         try {
-            hits = inScopes(semanticSearch(q), queryParam(ex, "scopes"));
+            hits = semanticSearch(q, scopeFilter(scopeIds(scopesParam)));
         } catch (Exception e) {
             respond(ex, 500, "text/plain", "The search scopes cannot be used: " + e.getMessage());
             return;
         }
-        respond(ex, 200, "text/html; charset=UTF-8", RelatedDocsView.searchResultsPage(base, q, hits, true));
+        respond(ex, 200, "text/html; charset=UTF-8", RelatedDocsView.searchResultsPage(base, q, hits, true, scopesParam, scopeLabel(scopesParam)));
     }
 
     /** Embeds the query and ranks all documents by cosine; empty if no index/query or the embed server is down. */
     private List<Map<String, String>> semanticSearch(String q) {
+        try {
+            return semanticSearch(q, null);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);  // not reached: only a filter reads an index
+        }
+    }
+
+    /** The same search among the pages {@code filter} selects; {@code null} for every page. */
+    private List<Map<String, String>> semanticSearch(String q, org.apache.lucene.search.Query filter) throws IOException {
         SemanticIndex semanticIndex = derived.ask(DerivedIndexes::semanticIndex).join();
         if (semanticIndex == null || q == null || q.isBlank()) {
             return List.of();
@@ -4225,7 +4247,9 @@ public class PortalServer implements PortalReads {
         if (qv == null) {
             return List.of();
         }
-        return semanticIndex.search(qv, SEARCH_TOP_N, (projectName, path) -> "/" + projectName + path);
+        java.util.function.BiFunction<String, String, String> served = (projectName, path) -> "/" + projectName + path;
+        if (filter == null) return semanticIndex.search(qv, SEARCH_TOP_N, served);
+        return semanticIndex.search(qv, SEARCH_TOP_N, served, allowedPaths(filter)::contains);
     }
 
     /** GET /related?path=... — renders an HTML page with the TF-IDF related docs. */
@@ -5180,10 +5204,11 @@ public class PortalServer implements PortalReads {
         String rawBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         Map<String, String> params = parseFormBody(rawBody);
         String text = params.getOrDefault("text", "").strip();
+        String scopesParam = params.getOrDefault("scopes", "");
 
         List<Map<String, String>> hits;
         try {
-            hits = inScopes(moreLikeThisAllLocales(text, ""), params.getOrDefault("scopes", ""));
+            hits = moreLikeThisAllLocales(text, "", scopeFilter(scopeIds(scopesParam)));
         } catch (Exception e) {
             System.err.println("find-related page error: " + e.getMessage());
             hits = List.of();
@@ -5233,13 +5258,16 @@ public class PortalServer implements PortalReads {
             </header>
             <main>
             """.replace("YADOC_BASE_PATH", base.prefix()));
-        sb.append(RelatedDocsView.searchWidgetBlock(text, "tfidf", true));
+        sb.append(RelatedDocsView.searchWidgetBlock(text, "tfidf", true, scopesParam));
 
         sb.append("<div class=\"query-box\"><div class=\"query-label\">Query text:</div>")
           .append("<div class=\"query-text\">").append(escHtml(snippet)).append("</div></div>\n");
 
         sb.append("<p class=\"result-count\"><strong>").append(hits.size())
-          .append("</strong> related document(s) found</p>\n");
+          .append("</strong> related document(s) found");
+        String narrowedTo = scopeLabel(scopesParam);
+        if (!narrowedTo.isBlank()) sb.append(" &mdash; ").append(escHtml(narrowedTo));
+        sb.append("</p>\n");
 
         if (hits.isEmpty()) {
             sb.append("<p class=\"no-results\">No related documents found.</p>\n");
@@ -5294,6 +5322,15 @@ public class PortalServer implements PortalReads {
      */
     private List<Map<String, String>> moreLikeThisAcrossProjects(String bodyText, String locale,
                                                                   String excludePath) throws Exception {
+        return moreLikeThisAcrossProjects(bodyText, locale, excludePath, null);
+    }
+
+    /**
+     * The same search among the pages {@code filter} selects ({@code null} for every page). The filter is part
+     * of the query, so the pages it leaves out do not use up places among the 50 results.
+     */
+    private List<Map<String, String>> moreLikeThisAcrossProjects(String bodyText, String locale, String excludePath,
+                                                                  org.apache.lucene.search.Query filter) throws Exception {
         if (bodyText == null || bodyText.isBlank()) return List.of();
 
         List<String> keys = new ArrayList<>();
@@ -5328,7 +5365,13 @@ public class PortalServer implements PortalReads {
         mlt.setMaxDocFreqPct(100);
         mlt.setMaxQueryTerms(100);
 
-        var query = mlt.like("body", new java.io.StringReader(bodyText));
+        org.apache.lucene.search.Query query = mlt.like("body", new java.io.StringReader(bodyText));
+        if (filter != null) {
+            query = new org.apache.lucene.search.BooleanQuery.Builder()
+                    .add(query, org.apache.lucene.search.BooleanClause.Occur.MUST)
+                    .add(filter, org.apache.lucene.search.BooleanClause.Occur.FILTER)
+                    .build();
+        }
         var globalSearcher = new IndexSearcher(mr);
         var topDocs = globalSearcher.search(query, (50 + 1) * 3);
         var stored = globalSearcher.storedFields();
@@ -5381,13 +5424,19 @@ public class PortalServer implements PortalReads {
      * @throws Exception if a per-locale search fails
      */
     private List<Map<String, String>> moreLikeThisAllLocales(String bodyText, String excludePath) throws Exception {
+        return moreLikeThisAllLocales(bodyText, excludePath, null);
+    }
+
+    /** The same search among the pages {@code filter} selects; {@code null} for every page. */
+    private List<Map<String, String>> moreLikeThisAllLocales(String bodyText, String excludePath,
+                                                             org.apache.lucene.search.Query filter) throws Exception {
         if (bodyText == null || bodyText.isBlank()) return List.of();
         java.util.LinkedHashSet<String> locales = new java.util.LinkedHashSet<>();
         for (String loc : searcherLocales().values()) if (loc != null) locales.add(loc);
         List<List<Map<String, String>>> perLocale = new ArrayList<>();
         int max = 0;
         for (String loc : locales) {
-            List<Map<String, String>> r = moreLikeThisAcrossProjects(bodyText, loc, excludePath);
+            List<Map<String, String>> r = moreLikeThisAcrossProjects(bodyText, loc, excludePath, filter);
             if (!r.isEmpty()) { perLocale.add(r); max = Math.max(max, r.size()); }
         }
         return interleaveDedup(perLocale, max);

@@ -7,6 +7,7 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.sun.net.httpserver.HttpServer;
 
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -16,16 +17,20 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Browser check of the portal's left pane after the Search tab (search scopes) and the dropdown menu of the Revise panel
  * and the two-level Projects list were merged: the menu offers every panel, Search is the one shown first, each panel
- * opens from the menu, the choice survives a reload, and a ticked search category narrows a search in the right pane.
+ * opens from the menu, the choice survives a reload, and a search category set to Only or Exclude narrows each of the three
+ * search types in the right pane, while the simple search in the Projects panel looks in every page.
  *
  * <p>Starts its own portal on a free port over two throw-away projects of a series ({@code guide1}, {@code guide2}) and one
- * project of its own ({@code beta}); every page holds the word {@code needle}. A {@code main()} program outside the build:
+ * project of its own ({@code beta}); every page of these holds the word {@code needle}. A fourth project, {@code books}, has
+ * more pages about {@code thimble} than a TF-IDF or embedding search returns. The embedding server is a stub this program
+ * starts on the port of {@code EMBEDDING_SERVER_URL}. A {@code main()} program outside the build:
  * <pre>
- *   java -cp &lt;test-classes and a classpath with Playwright&gt; com.scivicslab.htmlsaurus.MergedPortalE2E
+ *   EMBEDDING_SERVER_URL=http://localhost:9911 java -cp &lt;test-classes and a classpath with Playwright&gt; com.scivicslab.htmlsaurus.MergedPortalE2E [&lt;directory for screenshots&gt;]
  * </pre>
  * Prints one line per check and exits 1 when any fails.
  */
@@ -60,11 +65,55 @@ public class MergedPortalE2E {
         return HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)).body();
     }
 
+    /** The books: 200 pages that match "thimble" better than beta's one page does. */
+    static Path books(Path works) throws Exception {
+        Path dir = works.resolve("books");
+        Files.createDirectories(dir.resolve("docs"));
+        Files.writeString(dir.resolve("docusaurus.config.js"), "module.exports = {};");
+        List<SemanticIndexer.DocVec> vectors = new ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            Files.writeString(dir.resolve("docs/Volume" + i + ".md"), "---\ntitle: Volume" + i + "\n---\n\nthimble thimble thimble\n");
+            vectors.add(vector("/Volume" + i + "/", "Volume" + i, 1f, 0f));
+        }
+        BuildStages.build(dir.resolve("docs"), dir.resolve("static-html"), false);
+        BuildStages.reindex(dir.resolve("docs"), dir.resolve("search-index"));
+        writeVectors(dir, vectors);
+        return dir;
+    }
+
+    static SemanticIndexer.DocVec vector(String path, String title, float x, float y) {
+        return new SemanticIndexer.DocVec(path, title, "ja", "summary of " + title, title, "/src/" + title + ".md", new float[] {x, y});
+    }
+
+    static void writeVectors(Path dir, List<SemanticIndexer.DocVec> vectors) throws Exception {
+        SemanticIndexer.writeVectors(dir.resolve(SemanticIndexer.EMBED_DIR).resolve(SemanticIndexer.VECTORS_FILE), vectors);
+    }
+
+    /** An embedding server that answers every text with the vector of the books. */
+    static HttpServer embeddingStub() throws Exception {
+        int port = URI.create(System.getenv("EMBEDDING_SERVER_URL")).getPort();
+        HttpServer stub = HttpServer.create(new InetSocketAddress("localhost", port), 0);
+        stub.createContext("/v1/embeddings", ex -> {
+            ex.getRequestBody().readAllBytes();
+            byte[] out = "{\"data\":[{\"index\":0,\"embedding\":[1.0,0.0]}]}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, out.length);
+            ex.getResponseBody().write(out);
+            ex.close();
+        });
+        stub.start();
+        return stub;
+    }
+
     public static void main(String[] args) throws Exception {
         Path works = Files.createTempDirectory("merged-portal-e2e");
         List<Path> projects = List.of(project(works, "guide1", "Setup/Install"), project(works, "guide2", "Setup/Daily"),
-                project(works, "beta", "Intro"));
-        HttpServer http = new PortalServer(works, projects, 0, null, 0, BasePath.none(), null, false).start();
+                project(works, "beta", "Intro", "Thimble"), books(works));
+        Files.writeString(works.resolve("beta/docs/Thimble.md"), "---\ntitle: Thimble\n---\n\nA thimble protects the finger that pushes.\n");
+        BuildStages.reindex(works.resolve("beta/docs"), works.resolve("beta/search-index"));
+        writeVectors(works.resolve("beta"), List.of(vector("/Thimble/", "Thimble", 0.8f, 0.6f)));
+        HttpServer embedding = embeddingStub();
+        HttpServer http = new PortalServer(works, projects, 0, SemanticIndex.load(projects, 5), 0, BasePath.none(), null, false).start();
         String base = "http://localhost:" + http.getAddress().getPort();
         try (Playwright pw = Playwright.create()) {
             Browser browser = pw.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
@@ -84,7 +133,7 @@ public class MergedPortalE2E {
                     "only the Projects panel is visible", "projects=" + page.isVisible("#tab-projects"));
             check(page.locator(".tab-btn").count() == 0, "no row of tab buttons is left beside the menu", "" + page.locator(".tab-btn").count());
             check(page.isVisible("#simple-search-input") && !page.isVisible("#search-input"),
-                    "the Projects panel starts with the one-line search", "");
+                    "the Projects panel starts with the simple search", "");
             page.selectOption("#pane-menu", "advanced-search");
             check(page.isVisible("#tab-advanced-search") && !page.isVisible("#tab-projects"), "Advanced Search opens from the menu", "");
             check(page.isVisible("#search-input") && page.isVisible("#scope-list"), "the Advanced Search panel holds the form and the scopes", "");
@@ -123,68 +172,118 @@ public class MergedPortalE2E {
             check(added.contains("\"id\":\"c1\""), "a search category can be added", added);
             page.reload();
             page.selectOption("#pane-menu", "advanced-search");
-            page.waitForSelector(".scope-cb");
-            check(page.locator(".scope-cb").count() == 2, "the category and Everything else are listed", "" + page.locator(".scope-cb").count());
+            page.waitForSelector(".scope-mode");
+            check(page.locator(".scope-mode").count() == 2, "the category and Everything else are listed", "" + page.locator(".scope-mode").count());
 
-            String all = searchIn(page, "needle", List.of());
-            check(all.contains("Install") && all.contains("Daily") && all.contains("Intro"), "with nothing ticked every page is found", all);
-            String narrowed = searchIn(page, "needle", List.of("c1"));
+            String all = searchIn(page, "fulltext", "needle", Map.of());
+            check(all.contains("Install") && all.contains("Daily") && all.contains("Intro"), "with no filter every page is found", all);
+            String narrowed = searchIn(page, "fulltext", "needle", Map.of("c1", "only"));
             check(narrowed.contains("Install") && !narrowed.contains("Daily") && !narrowed.contains("Intro"),
-                    "a ticked category narrows the search to its pages", narrowed);
-            String rest = searchIn(page, "needle", List.of("rest"));
-            check(!rest.contains("Install") && rest.contains("Daily") && rest.contains("Intro"), "Everything else is the pages no category selects", rest);
+                    "Only narrows the search to the pages of the category", narrowed);
+            String without = searchIn(page, "fulltext", "needle", Map.of("c1", "exclude"));
+            check(!without.contains("in Setup/Install") && without.contains("Daily") && without.contains("Intro"),
+                    "Exclude leaves the pages of the category out", without);
+            check(without.contains("excluding Install"), "the result says what was left out", without);
+            String rest = searchIn(page, "fulltext", "needle", Map.of("rest", "only"));
+            check(!rest.contains("in Setup/Install") && rest.contains("Daily") && rest.contains("Intro"), "Everything else is the pages no category selects", rest);
 
-            // The one-line search looks in every page, whatever is ticked in Advanced Search.
-            searchIn(page, "needle", List.of("c1"));
-            for (boolean enter : new boolean[] {true, false}) {
-                String how = enter ? "Enter" : "the button";
-                page.evaluate("document.getElementById('doc-frame').src = 'about:blank'");
-                page.selectOption("#pane-menu", "projects");
-                page.fill("#simple-search-input", "needle");
-                if (enter) page.press("#simple-search-input", "Enter"); else page.click("#simple-search-btn");
-                String simple = resultsInFrame(page);
-                check(simple.contains("Install") && simple.contains("Daily") && simple.contains("Intro"),
-                        "the one-line search finds every page with " + how + " while a category is ticked", simple);
-                check(page.isVisible("#tab-projects"), "the project list stays on screen after a search with " + how, "");
+            // The books hold more matches than a TF-IDF or embedding search returns; without them the one other page is found.
+            send(base, "POST", "/api/search-scopes", "{\"name\":\"Books\",\"query\":\"path_idx:\\\\/books\\\\/*\"}");
+            page.reload();
+            page.waitForSelector("#scope-mode-c2");
+            for (String type : List.of("fulltext", "tfidf", "embedding")) {
+                String withBooks = searchIn(page, type, "thimble", Map.of());
+                check(withBooks.contains("Volume"), type + " finds the books when nothing is excluded", withBooks);
+                String noBooks = searchIn(page, type, "thimble", Map.of("c2", "exclude"));
+                check(!noBooks.contains("Volume") && noBooks.contains("Thimble") && noBooks.contains("excluding Books"),
+                        type + " with the books excluded finds the page outside them", noBooks);
+                // A search from the form on the result page keeps the choice.
+                Frame frame = page.frame("doc-frame");
+                frame.evaluate("document.querySelector('main').setAttribute('data-old', '1')");
+                frame.press("#search-input", "Shift+Enter");
+                String again = resultsInFrame(page);
+                check(!again.contains("Volume") && again.contains("excluding Books"), type + " again from the result page still leaves the books out", again);
             }
-            if (args.length > 0) page.screenshot(new Page.ScreenshotOptions().setPath(Path.of(args[0])));
+            page.reload();
+            page.waitForSelector("#scope-mode-c2");
+            check("exclude".equals(page.inputValue("#scope-mode-c2")) && "".equals(page.inputValue("#scope-mode-c1")),
+                    "a reload keeps the choice", page.inputValue("#scope-mode-c2"));
+            shot(page, args, "advanced-search.png");
+
+            // The simple search looks in every page, whatever is chosen in Advanced Search.
+            page.selectOption("#pane-menu", "projects");
+            page.click("#simple-search-btn");
+            check(page.innerText("#simple-search-status").contains("enter some text"), "an empty simple search asks for text", page.innerText("#simple-search-status"));
+            page.fill("#simple-search-input", "one");
+            page.press("#simple-search-input", "Enter");
+            check("one\n".equals(page.inputValue("#simple-search-input")), "Enter is a newline in the simple search", page.inputValue("#simple-search-input"));
+            check("fulltext".equals(page.inputValue("input[name=simple-search-type]:checked")), "Keyword is chosen first", "");
+            for (String type : List.of("fulltext", "tfidf", "embedding")) {
+                for (boolean keys : new boolean[] {true, false}) {
+                    String how = type + (keys ? " with Shift+Enter" : " with the button");
+                    blankFrame(page);
+                    page.check("input[name=simple-search-type][value=" + type + "]");
+                    page.fill("#simple-search-input", "thimble");
+                    if (keys) page.press("#simple-search-input", "Shift+Enter"); else page.click("#simple-search-btn");
+                    String simple = resultsInFrame(page);
+                    check(simple.contains("Volume") && !simple.contains("excluding"), "the simple search looks in every page: " + how, simple);
+                    String url = page.frame("doc-frame").url();
+                    String route = type.equals("fulltext") ? "/search?" : type.equals("tfidf") ? "/find-related" : "/search-semantic";
+                    check(url.contains(route), "it uses the chosen type: " + how, url);
+                    check(page.isVisible("#tab-projects"), "the project list stays on screen: " + how, "");
+                }
+            }
+            shot(page, args, "projects.png");
             check(errors.isEmpty(), "no script error on the page", errors.toString());
             browser.close();
         } finally {
             http.stop(0);
+            embedding.stop(0);
         }
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
     }
 
-    /** Ticks exactly {@code ids}, searches in the Advanced Search panel, and returns the text of the results in the right pane. */
-    static String searchIn(Page page, String text, List<String> ids) {
+    static void shot(Page page, String[] args, String name) {
+        if (args.length > 0) page.screenshot(new Page.ScreenshotOptions().setPath(Path.of(args[0], name)));
+    }
+
+    /** Sets the scopes to {@code modes} (the others to No filter), searches in Advanced Search, and returns the text of the results. */
+    static String searchIn(Page page, String type, String text, Map<String, String> modes) {
+        blankFrame(page);
         page.selectOption("#pane-menu", "advanced-search");
-        for (var cb : page.locator(".scope-cb").all()) {
-            boolean want = ids.contains(cb.getAttribute("value"));
-            if (cb.isChecked() != want) cb.setChecked(want);
+        for (var mode : page.locator(".scope-mode").all()) {
+            mode.selectOption(modes.getOrDefault(mode.getAttribute("data-id"), ""));
         }
+        page.check("input[name=search-type][value=" + type + "]");
         page.fill("#search-input", text);
         page.click("#search-btn");
         return resultsInFrame(page);
     }
 
+    /** Empties the right pane, so that the results waited for next are not the previous ones. */
+    static void blankFrame(Page page) {
+        page.evaluate("document.getElementById('doc-frame').src = 'about:blank'");
+        for (int i = 0; i < 80; i++) {
+            Frame frame = page.frame("doc-frame");
+            if (frame == null || frame.url().isEmpty() || frame.url().equals("about:blank")) return;
+            page.waitForTimeout(50);
+        }
+    }
+
     /** Waits for the results in the right pane and returns their text. */
     static String resultsInFrame(Page page) {
         // Polled from here: the portal's content security policy does not allow the string form of waitForFunction.
-        Frame frame = null;
-        String body = "";
-        for (int i = 0; i < 80; i++) {
-            page.waitForTimeout(250);
-            frame = page.frame("doc-frame");
-            if (frame == null || !frame.url().contains("search")) continue;
+        for (int i = 0; i < 100; i++) {
+            page.waitForTimeout(200);
+            Frame frame = page.frame("doc-frame");
+            if (frame == null || !(frame.url().contains("/search") || frame.url().contains("/find-related"))) continue;
             try {
-                body = frame.locator("body").innerText();
+                if (frame.locator("main:not([data-old]) .result-count").count() > 0) return frame.locator("main").innerText();
             } catch (RuntimeException e) {
-                continue;
+                // The frame is moving to the next page.
             }
-            if (body.contains("needle")) return body;
         }
-        return body;
+        return "";
     }
 }

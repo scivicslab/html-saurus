@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 import java.util.logging.Logger;
 
 /**
@@ -225,12 +226,24 @@ final class SemanticIndex {
      */
     List<Map<String, String>> search(float[] queryVec, int topN,
                                      BiFunction<String, String, String> urlFn) {
+        return search(queryVec, topN, urlFn, url -> true);
+    }
+
+    /**
+     * The same search among the documents whose served URL {@code wanted} accepts. The documents are chosen
+     * before the {@code topN} best are taken, so the ones left out do not use up places in the result.
+     */
+    List<Map<String, String>> search(float[] queryVec, int topN,
+                                     BiFunction<String, String, String> urlFn, Predicate<String> wanted) {
         if (queryVec == null || entries.isEmpty() || topN <= 0) {
             return List.of();
         }
         record Scored(int idx, double score) {}
         List<Scored> scored = new ArrayList<>(entries.size());
         for (int j = 0; j < entries.size(); j++) {
+            if (!wanted.test(urlFn.apply(entries.get(j).projectName(), entries.get(j).doc().path()))) {
+                continue;
+            }
             scored.add(new Scored(j, EmbeddingClient.cosine(queryVec, entries.get(j).doc().vec())));
         }
         scored.sort((a, b) -> Double.compare(b.score(), a.score()));

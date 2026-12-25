@@ -94,12 +94,18 @@ final class RelatedDocsView {
      * @param supportsTfidf whether the TF-IDF search type is offered (the caller's server
      *                      registers {@code /find-related}); {@link SearchServer} (single-project
      *                      mode) does not, so it passes {@code false} to omit that radio
+     * @param scopes        the {@code scopes} parameter the hits were narrowed with, "" for none
+     * @param narrowedTo    {@code scopes} in words, "" for none
      */
-    static String searchResultsPage(BasePath base, String query, List<Map<String, String>> hits, boolean supportsTfidf) {
+    static String searchResultsPage(BasePath base, String query, List<Map<String, String>> hits, boolean supportsTfidf,
+                                    String scopes, String narrowedTo) {
         var sb = new StringBuilder();
         sb.append(pageOpen(base, "Semantic search"));
-        sb.append(searchWidgetBlock(query, "embedding", supportsTfidf));
+        sb.append(searchWidgetBlock(query, "embedding", supportsTfidf, scopes));
         if (query != null && !query.isBlank()) {
+            if (!narrowedTo.isBlank()) {
+                sb.append("<p class=\"result-count\">Searched ").append(HttpUtils.escapeHtml(narrowedTo)).append("</p>\n");
+            }
             appendResults(sb, base, hits, "result");
         }
         sb.append(searchWidgetScript(base));
@@ -136,8 +142,10 @@ final class RelatedDocsView {
      *                     {@code tfidf} / {@code embedding})
      * @param supportsTfidf whether to offer the TF-IDF radio (omitted in single-project mode,
      *                      which has no {@code /find-related} endpoint)
+     * @param scopes       the {@code scopes} parameter of the search shown, "" for none; a search from
+     *                     this widget keeps it
      */
-    static String searchWidgetBlock(String query, String selectedType, boolean supportsTfidf) {
+    static String searchWidgetBlock(String query, String selectedType, boolean supportsTfidf, String scopes) {
         var sb = new StringBuilder();
         sb.append("""
             <div style="margin-top:2rem;margin-bottom:1.5rem;">
@@ -146,7 +154,7 @@ final class RelatedDocsView {
                          padding-bottom:0.4rem;">Search</h2>
               <p style="font-size:0.82rem;color:#666;margin:0 0 0.75rem;">
                 Enter keywords, or paste a paragraph of text, then pick a search type.</p>
-              <textarea id="search-input" name="q" rows="6"
+              <textarea id="search-input" name="q" rows="6" data-scopes="%s"
                 placeholder="Type keywords, or paste a paragraph..."
                 style="width:100%%;padding:0.6rem 0.75rem;border-radius:6px;
                        border:1px solid #ccc;background:#fff;color:#1c1e21;
@@ -158,7 +166,8 @@ final class RelatedDocsView {
                                background:#2e8555;color:#fff;font-weight:600;
                                cursor:pointer;font-size:0.9rem;">Search</button>
                 <span style="font-size:0.8rem;color:#666;display:flex;gap:0.6rem;align-items:center;">
-            """.formatted(HttpUtils.escapeHtml(query == null ? "" : query)));
+            """.formatted(HttpUtils.escapeHtml(scopes == null ? "" : scopes),
+                HttpUtils.escapeHtml(query == null ? "" : query)));
         sb.append(searchTypeRadios(selectedType, supportsTfidf));
         sb.append("""
                 </span>
@@ -188,12 +197,14 @@ final class RelatedDocsView {
               const status = document.getElementById('search-status');
               const text = document.getElementById('search-input').value.trim();
               if (!text) { if (status) { status.textContent = 'Please enter some text.'; } return; }
+              const scopes = document.getElementById('search-input').dataset.scopes || '';
+              const scopeQuery = scopes ? '&scopes=' + encodeURIComponent(scopes) : '';
               const typeEl = document.querySelector('input[name="search-type"]:checked');
               const type = typeEl ? typeEl.value : 'fulltext';
               // Navigate the current frame in place. On the portal this frame is the right-pane
               // iframe, so results stay in the same tab; in single-project mode it replaces the page.
               if (type === 'embedding') {
-                window.location.assign(BASE + '/search-semantic?q=' + encodeURIComponent(text));
+                window.location.assign(BASE + '/search-semantic?q=' + encodeURIComponent(text) + scopeQuery);
               } else if (type === 'tfidf') {
                 const form = document.createElement('form');
                 form.method = 'POST'; form.action = BASE + '/find-related';
@@ -201,13 +212,16 @@ final class RelatedDocsView {
                 const tInput = document.createElement('input');
                 tInput.type = 'hidden'; tInput.name = 'text'; tInput.value = text;
                 form.appendChild(tInput);
+                const sInput = document.createElement('input');
+                sInput.type = 'hidden'; sInput.name = 'scopes'; sInput.value = scopes;
+                form.appendChild(sInput);
                 document.body.appendChild(form);
                 form.submit();
                 document.body.removeChild(form);
               } else {
                 const langEl = document.querySelector('input[name="lang"]:checked');
                 const lang = langEl ? langEl.value : 'ja';
-                window.location.assign(BASE + '/search?q=' + encodeURIComponent(text) + '&lang=' + encodeURIComponent(lang));
+                window.location.assign(BASE + '/search?q=' + encodeURIComponent(text) + '&lang=' + encodeURIComponent(lang) + scopeQuery);
               }
               if (status) { status.textContent = 'Loading results...'; status.style.color = '#2e8555'; }
             }

@@ -1,3 +1,12 @@
+# 2026-12-25 html-saurus: Projects の検索欄に方式の選択、Advanced Search に Only / Exclude
+
+計画は「Projects の画面の冒頭に簡易の検索欄を置き、Search の画面を Advanced Search にする」（doc_SCIVICS002、040_design/190）。
+
+- [x] Projects の検索欄を 3 行の textarea にし、Keyword / TF-IDF / Embedding を選べるようにした。
+- [x] Advanced Search の Scope を、カテゴリごとの No filter / Only / Exclude にした（`scopes=c1,-c2`）。
+- [x] TF-IDF と Embedding は、件数の上限で切る前に絞り込むようにした。
+- [x] W206 の Pod で全 861 件、`MergedPortalE2E` 56 件、`PortalSearchE2E` 22 件、`ImportTabE2E text` 6 件が通った。変更前のコードでは `SearchScopesApiTest` の 3 件が失敗した。
+
 # Projects の画面に簡易の検索欄、Search の画面を Advanced Search に（2026-12-25）
 
 - [x] メニューは Projects、Advanced Search の順。初めて開いたときの画面は Projects
