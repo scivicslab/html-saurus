@@ -69,7 +69,7 @@ public class ImportTabE2E {
             page.navigate(BASE_URL + "/");
             page.waitForLoadState();
             check(page.isVisible("#tab-projects"), "#tab-projects must be visible on load");
-            check(page.isVisible("#simple-search-input"), "the one-line search must be inside the Projects tab");
+            check(page.isVisible("#simple-search-input"), "the simple search must be inside the Projects tab");
             check(!page.isVisible("#tab-import"), "#tab-import must be hidden on load");
         });
 

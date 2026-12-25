@@ -21,11 +21,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The search scopes a reader can tick to narrow a search to part of the documents.
+ * The search scopes a reader can choose to narrow a search: only the pages of a scope, or all but its pages.
  *
  * <p>A scope is a name and a path pattern written as a Lucene query over {@code path_idx}, the served
  * path of a page (project name, then the page's path), e.g. {@code path_idx:\/doc_Base010\/documentation\/*}.
- * Scopes may overlap: a page in two ticked scopes is found once. One more scope, {@link #REST_ID}, is not
+ * Scopes may overlap: a page in two chosen scopes is found once. One more scope, {@link #REST_ID}, is not
  * stored: it selects every page that no stored scope selects, so the scopes together cover all pages.
  *
  * <p>The scopes live in one JSON file on the server, {@code {"categories":[{"id","name","query"}]}}.
@@ -38,6 +38,9 @@ final class SearchScopes {
 
     /** The name the screen shows for {@link #REST_ID}. */
     static final String REST_NAME = "Everything else";
+
+    /** Written before a scope id to search without that scope's pages. */
+    static final String EXCLUDE = "-";
 
     private static final int MAX_NAME = 80;
 
@@ -106,29 +109,54 @@ final class SearchScopes {
     // ---- select -------------------------------------------------------------------------------
 
     /**
-     * The query that selects the pages of the ticked scopes.
+     * The query that selects the pages the chosen scopes leave to search in: the pages of the scopes named
+     * plainly (every page when none is), without the pages of the scopes named with {@link #EXCLUDE}.
      *
-     * @param ids  the ids of the ticked scopes, {@link #REST_ID} included when ticked; ids that name no
-     *             scope are ignored
+     * @param ids  scope ids, {@link #REST_ID} included; {@code c1} searches only in that scope and
+     *             {@code -c1} searches without it; ids that name no scope are ignored
      * @param base the analyzer of the index language
-     * @return the filter, or {@code null} when nothing is ticked: no filter, every page
+     * @return the filter, or {@code null} when nothing is chosen: no filter, every page
      * @throws ParseException if a stored query cannot be parsed
      */
     Query filter(Collection<String> ids, Analyzer base) throws ParseException {
         if (ids == null || ids.isEmpty()) return null;
-        var any = new BooleanQuery.Builder();
-        int ticked = 0;
+        var only = new ArrayList<Query>();
+        var excluded = new ArrayList<Query>();
         for (Category c : categories) {
-            if (ids.contains(c.id())) {
-                any.add(parse(c.query(), base), BooleanClause.Occur.SHOULD);
-                ticked++;
-            }
+            if (ids.contains(c.id())) only.add(parse(c.query(), base));
+            if (ids.contains(EXCLUDE + c.id())) excluded.add(parse(c.query(), base));
         }
-        if (ids.contains(REST_ID)) {
-            any.add(rest(base), BooleanClause.Occur.SHOULD);
-            ticked++;
+        if (ids.contains(REST_ID)) only.add(rest(base));
+        if (ids.contains(EXCLUDE + REST_ID)) excluded.add(rest(base));
+        if (only.isEmpty() && excluded.isEmpty()) return null;
+
+        var any = new BooleanQuery.Builder();
+        if (only.isEmpty()) any.add(new MatchAllDocsQuery(), BooleanClause.Occur.SHOULD);
+        for (Query q : only) any.add(q, BooleanClause.Occur.SHOULD);
+        var filter = new BooleanQuery.Builder().add(any.build(), BooleanClause.Occur.MUST);
+        for (Query q : excluded) filter.add(q, BooleanClause.Occur.MUST_NOT);
+        return filter.build();
+    }
+
+    /**
+     * What the chosen scopes narrow a search to, in words: {@code "in Notes, Papers, excluding Books"}.
+     *
+     * @param ids as in {@link #filter}
+     * @return an empty string when nothing is chosen
+     */
+    String describe(Collection<String> ids) {
+        var only = new ArrayList<String>();
+        var excluded = new ArrayList<String>();
+        for (Category c : categories) {
+            if (ids.contains(c.id())) only.add(c.name());
+            if (ids.contains(EXCLUDE + c.id())) excluded.add(c.name());
         }
-        return ticked == 0 ? null : any.build();
+        if (ids.contains(REST_ID)) only.add(REST_NAME);
+        if (ids.contains(EXCLUDE + REST_ID)) excluded.add(REST_NAME);
+        var parts = new ArrayList<String>();
+        if (!only.isEmpty()) parts.add("in " + String.join(", ", only));
+        if (!excluded.isEmpty()) parts.add("excluding " + String.join(", ", excluded));
+        return String.join(", ", parts);
     }
 
     /** Every page, except the pages of the stored scopes. Every page when there are no stored scopes. */

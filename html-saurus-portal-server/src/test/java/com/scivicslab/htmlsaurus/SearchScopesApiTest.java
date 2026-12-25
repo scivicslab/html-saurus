@@ -124,6 +124,43 @@ class SearchScopesApiTest {
     }
 
     @Test
+    void anExcludedCategoryIsLeftOutOfTheSearch() throws Exception {
+        addScope("Guides", "path_idx:\\/alpha\\/Guides\\/*");
+        addScope("Alpha", "path_idx:\\/alpha\\/*");
+        assertEquals(List.of("/alpha/Notes/Daily/", "/beta/Intro/"), paths("-c1"));
+        assertEquals(List.of("/alpha/Notes/Daily/"), paths("c2,-c1"), "in Alpha, without Guides");
+        String page = send("GET", "/search?q=needle&scopes=-c1", null).body();
+        assertTrue(page.contains("excluding Guides"), "the page says what was left out");
+        assertTrue(page.contains("data-scopes=\"-c1\""), "a search from the result page keeps the choice");
+    }
+
+    /** More pages match in the category than the similarity search returns, and they all match better. */
+    @Test
+    void theSimilaritySearchLeavesTheCategoryOutBeforeItTakesTheBestHits() throws Exception {
+        Path books = works.resolve("books");
+        Files.createDirectories(books.resolve("docs"));
+        Files.writeString(books.resolve("docusaurus.config.js"), "module.exports = {};");
+        for (int i = 0; i < 200; i++) {
+            Files.writeString(books.resolve("docs/Page" + i + ".md"), "---\ntitle: Page" + i + "\n---\n\nneedle needle needle\n");
+        }
+        BuildStages.build(books.resolve("docs"), books.resolve("static-html"), false);
+        BuildStages.reindex(books.resolve("docs"), books.resolve("search-index"));
+        http.stop(0);
+        http = new PortalServer(works, List.of(works.resolve("alpha"), works.resolve("beta"), books), 0, null, 0,
+                BasePath.none(), null, false).start();
+        addScope("Books", "path_idx:\\/books\\/*");
+
+        String all = send("POST", "/find-related", "text=needle").body();
+        assertTrue(all.contains("/books/Page") && !all.contains("/beta/Intro/"), "the books fill the result");
+        for (String scopes : List.of("rest", "-c1")) {
+            String page = send("POST", "/find-related", "text=needle&scopes=" + scopes).body();
+            assertFalse(page.contains("/books/Page"), scopes + ": no page of the books");
+            assertTrue(page.contains("/beta/Intro/") && page.contains("/alpha/Notes/Daily/"), scopes + ": the other pages");
+        }
+        assertTrue(send("POST", "/find-related", "text=needle&scopes=-c1").body().contains("excluding Books"));
+    }
+
+    @Test
     void aBadQueryOrNameIsRefusedAndNothingIsStored() throws Exception {
         var broken = send("POST", "/api/search-scopes", "{\"name\":\"Broken\",\"query\":\"path_idx:(\"}");
         assertEquals(400, broken.statusCode());
@@ -148,7 +185,7 @@ class SearchScopesApiTest {
     }
 
     @Test
-    void advancedSearchHoldsTheSearchFormAndTheScopes_andProjectsStartsWithTheOneLineSearch() throws Exception {
+    void advancedSearchHoldsTheSearchFormAndTheScopes_andProjectsStartsWithTheSimpleSearch() throws Exception {
         String page = send("GET", "/", null).body();
         int searchPanel = page.indexOf("id=\"tab-advanced-search\"");
         int projectsPanel = page.indexOf("id=\"tab-projects\"");
@@ -160,6 +197,10 @@ class SearchScopesApiTest {
         assertTrue(page.indexOf("id=\"scope-list\"") > searchPanel, "the list the categories and Everything else are drawn in");
         int simple = page.indexOf("id=\"simple-search-input\"");
         assertTrue(simple > projectsPanel && simple < page.indexOf("<h2>Projects</h2>"),
-                "the one-line search comes before the project list");
+                "the simple search comes before the project list");
+        assertTrue(page.contains("<textarea id=\"simple-search-input\""), "it takes several lines");
+        for (String type : List.of("fulltext", "tfidf", "embedding")) {
+            assertTrue(page.contains("name=\"simple-search-type\" value=\"" + type + "\""), "it offers " + type);
+        }
     }
 }

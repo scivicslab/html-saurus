@@ -42,6 +42,15 @@ class SemanticIndexTest {
         assertEquals("/b.html", hits.get(1).get("path"));
     }
 
+    /** The document left out is the best match: narrowing after the cut would leave nothing. */
+    @Test
+    void search_choosesTheWantedDocumentsBeforeTakingTheBest(@TempDir Path root) throws IOException {
+        SemanticIndex idx = SemanticIndex.load(List.of(buildProject(root)), 5);
+        List<Map<String, String>> hits = idx.search(new float[]{0.9f, 0.1f, 0f}, 1,
+                (projectName, path) -> "/" + projectName + path, url -> !url.equals("/doc_test/a.html"));
+        assertEquals(List.of("/doc_test/b.html"), hits.stream().map(h -> h.get("path")).toList());
+    }
+
     @Test
     void search_nullQueryVector_returnsEmpty(@TempDir Path root) throws IOException {
         SemanticIndex idx = SemanticIndex.load(List.of(buildProject(root)), 5);
