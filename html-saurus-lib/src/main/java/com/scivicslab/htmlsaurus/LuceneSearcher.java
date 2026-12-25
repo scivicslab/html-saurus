@@ -1,13 +1,8 @@
 package com.scivicslab.htmlsaurus;
 
 import org.apache.lucene.analysis.Analyzer;
-import org.apache.lucene.analysis.core.KeywordAnalyzer;
-import org.apache.lucene.analysis.ja.JapaneseAnalyzer;
-import org.apache.lucene.analysis.miscellaneous.PerFieldAnalyzerWrapper;
-import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.queries.mlt.MoreLikeThis;
-import org.apache.lucene.queryparser.classic.MultiFieldQueryParser;
 import org.apache.lucene.queryparser.classic.QueryParser;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
@@ -22,7 +17,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.logging.Logger;
 
@@ -45,7 +39,6 @@ class LuceneSearcher implements Closeable {
 
     private final Path indexDir;
     private final String locale;
-    private final Analyzer baseAnalyzer;
     private final Analyzer analyzer;
     private NIOFSDirectory directory;
     private DirectoryReader reader;
@@ -57,16 +50,7 @@ class LuceneSearcher implements Closeable {
     LuceneSearcher(Path indexDir, String locale) {
         this.indexDir = indexDir;
         this.locale = locale;
-        this.baseAnalyzer = isJapanese() ? new JapaneseAnalyzer() : new StandardAnalyzer();
-        this.analyzer = new PerFieldAnalyzerWrapper(
-                baseAnalyzer,
-                Map.of("doc_id_idx", SearchIndexer.underscoreAnalyzer(),
-                       // The whole path is one term (indexed as a StringField): a query term on it
-                       // must not be split into words, or a path pattern never matches.
-                       "path_idx", new KeywordAnalyzer(),
-                       "path_tokens", SearchIndexer.underscoreAnalyzer(),
-                       "date", SearchIndexer.underscoreAnalyzer(),
-                       "body_ng", SearchIndexer.shingleAnalyzer(new JapaneseAnalyzer())));
+        this.analyzer = SearchIndexer.analyzerFor(locale);
     }
 
     /** Returns true if this searcher uses a Japanese analyzer (locale is null or "ja"). */
@@ -83,20 +67,14 @@ class LuceneSearcher implements Closeable {
      * Searches the index and returns up to {@code maxHits} results.
      * Returns an empty list if the query is blank or the index does not yet exist.
      */
-    List<Hit> search(String queryStr, int maxHits,
-                     String[] fields, Map<String, Float> boosts) throws Exception {
+    List<Hit> search(String queryStr, int maxHits) throws Exception {
         if (queryStr.isBlank()) return List.of();
         ensureOpen();
         refreshReader();
 
         var searcher = new IndexSearcher(reader);
-        var expr = LuceneQueryBuilder.build(fields, boosts, queryStr);
-        logger.info("query expr: " + expr);
-        var parser = new MultiFieldQueryParser(fields, analyzer, boosts);
-        // AND operator: all tokens in a query must match; prevents partial-token false positives
-        // when underscore-split fields (doc_id_idx, path_tokens) tokenize the query.
-        parser.setDefaultOperator(QueryParser.Operator.AND);
-        var q = parser.parse(expr);
+        var q = LuceneQueryBuilder.build(queryStr, analyzer, QueryParser.Operator.AND);
+        logger.info("query: " + q);
         var hits = searcher.search(q, maxHits);
         var stored = searcher.storedFields();
 

@@ -8,6 +8,8 @@ import org.apache.commons.cli.Options;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.LocalTime;
 import java.util.List;
 
 /**
@@ -56,6 +58,47 @@ public final class PortalServerMain {
 
     private void setupCommands() {
         serveCommand();
+        refreshCommand();
+    }
+
+    private void refreshCommand() {
+        Options opts = new Options();
+
+        opts.addOption(Option.builder("d")
+                .longOpt("dir")
+                .hasArg(true)
+                .argName("dir")
+                .desc("The directory whose projects to refresh.")
+                .required(true)
+                .build());
+
+        opts.addOption(Option.builder()
+                .longOpt("vectors")
+                .hasArg(false)
+                .desc("Refresh the embedding vectors instead of the search indexes and the pages.")
+                .required(false)
+                .build());
+
+        String description = """
+                Brings the projects under one directory up to date, once, and ends.
+
+                Only what changed is rebuilt, one project after another. The portal runs this
+                periodically at the lowest priority. A rebuild that somebody asks a portal for
+                ends it when both are at the same project; the portal starts it again later.
+                """;
+
+        cmds.addCommand(ProjectRefresh.COMMAND, opts, description, (CommandLine cl) -> {
+            try {
+                Path worksDir = Path.of(cl.getOptionValue("dir")).toAbsolutePath();
+                boolean ran = ProjectRefresh.run(worksDir, cl.hasOption("vectors"));
+                System.out.println(ran ? "Refresh complete." : "Another refresh is running.");
+                // The threads of the actors would keep the process.
+                System.exit(0);
+            } catch (Exception e) {
+                System.err.println("Refresh failed: " + e);
+                System.exit(1);
+            }
+        });
     }
 
     private void serveCommand() {
@@ -96,6 +139,25 @@ public final class PortalServerMain {
                 .required(false)
                 .build());
 
+        opts.addOption(Option.builder()
+                .longOpt("refresh-hours")
+                .hasArg(true)
+                .argName("hours")
+                .desc("""
+                        Rebuild the indexes and the pages that are out of date this many hours after the \
+                        last time, in a process of the lowest priority (default: 6). 0 turns this and \
+                        --refresh-vectors-at off.""")
+                .required(false)
+                .build());
+
+        opts.addOption(Option.builder()
+                .longOpt("refresh-vectors-at")
+                .hasArg(true)
+                .argName("HH:mm")
+                .desc("Rebuild the embedding vectors that are out of date at this time every day (default: 03:00).")
+                .required(false)
+                .build());
+
         String description = """
                 Serves every Docusaurus project under one directory, to its author.
 
@@ -118,7 +180,9 @@ public final class PortalServerMain {
             int threads = Integer.parseInt(cl.getOptionValue("threads", "0"));
             boolean mcp = !cl.hasOption("no-mcp");
             try {
-                serve(worksDir, port, threads, mcp);
+                serve(worksDir, port, threads, mcp,
+                        Duration.ofSeconds(Math.round(Double.parseDouble(cl.getOptionValue("refresh-hours", "6")) * 3600)),
+                        LocalTime.parse(cl.getOptionValue("refresh-vectors-at", "03:00")));
             } catch (Exception e) {
                 System.err.println("Portal failed to start: " + e.getMessage());
                 System.exit(1);
@@ -126,7 +190,9 @@ public final class PortalServerMain {
         });
     }
 
-    private void serve(Path worksDir, int port, int threads, boolean mcp) throws Exception {
+    private void serve(Path worksDir, int port, int threads, boolean mcp,
+                       Duration refreshInterval, LocalTime vectorsAt) throws Exception {
+        SiteBuilder.noteProgram();
         List<Path> projects = Projects.findProjects(worksDir);
         System.out.println("=== html-saurus portal ===");
         System.out.println("  root     : " + worksDir);
@@ -163,6 +229,7 @@ public final class PortalServerMain {
         SemanticIndex semanticIndex = SemanticIndex.load(projects, BuildStages.SEMANTIC_TOP_K);
         PortalServer server = new PortalServer(worksDir, projects, port, semanticIndex, threads, BasePath.current(), PortalNotice.fromEnvironment(), mcp);
         server.start();
+        if (refreshInterval.isPositive()) server.refreshPeriodically(refreshInterval, vectorsAt);
         System.out.println("Portal serving on http://0.0.0.0:" + port
                 + "  (full-text ready; refreshing semantic vectors...)");
         refreshSemanticVectors(server, projects, BuildStages::ensureSemanticVectors);

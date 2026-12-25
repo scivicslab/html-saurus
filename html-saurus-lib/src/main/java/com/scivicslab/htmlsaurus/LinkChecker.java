@@ -101,6 +101,16 @@ public final class LinkChecker {
      * @throws IOException if the directory cannot be read
      */
     public static List<Finding> checkInternal(Path siteDir, Path projectRoot) throws IOException {
+        return checkInternal(siteDir, projectRoot, null);
+    }
+
+    /**
+     * As {@link #checkInternal(Path, Path)}, for some of the pages.
+     *
+     * @param only the pages to check, as paths in the site such as {@code guide/intro/index.html}, or
+     *             {@code null} for all of them
+     */
+    static List<Finding> checkInternal(Path siteDir, Path projectRoot, Set<String> only) throws IOException {
         ReferenceLabels refs = projectRoot == null ? null : ReferenceLabels.forProject(projectRoot);
         String ownHost = projectRoot == null ? null : ExternalLinks.ownHostOf(projectRoot);
         Set<String> files = new HashSet<>();
@@ -114,7 +124,8 @@ public final class LinkChecker {
         for (String f : files) byLowerCase.putIfAbsent(f.toLowerCase(Locale.ROOT), f);
 
         Map<String, Set<String>> anchors = new HashMap<>();
-        List<String> pages = files.stream().filter(f -> f.endsWith(".html")).sorted().toList();
+        List<String> pages = files.stream().filter(f -> f.endsWith(".html"))
+                .filter(f -> only == null || only.contains(f.substring(1))).sorted().toList();
         List<Finding> findings = new ArrayList<>();
         for (String pageFile : pages) {
             String pageUrl = urlOf(pageFile);

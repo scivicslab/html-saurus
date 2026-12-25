@@ -1,30 +1,39 @@
 package com.scivicslab.htmlsaurus;
 
+import java.util.List;
 import java.util.Map;
 
+import org.apache.lucene.analysis.Analyzer;
+import org.apache.lucene.index.Term;
+import org.apache.lucene.queryparser.classic.MultiFieldQueryParser;
+import org.apache.lucene.queryparser.classic.ParseException;
+import org.apache.lucene.queryparser.classic.QueryParser;
+import org.apache.lucene.search.BooleanClause;
+import org.apache.lucene.search.BooleanQuery;
+import org.apache.lucene.search.BoostQuery;
+import org.apache.lucene.search.ConstantScoreQuery;
+import org.apache.lucene.search.PrefixQuery;
+import org.apache.lucene.search.Query;
+import org.apache.lucene.search.TermQuery;
+
 /**
- * Builds Lucene query expressions of the form:
- * {@code field1:value^boost OR field2:value^boost ...}
+ * Turns what a reader typed into a Lucene query. Every search goes through here: the portal's, a
+ * project's own, the published site's and the MCP tool's.
  *
- * <p>Each field uses its own analyzer (via PerFieldAnalyzerWrapper) when parsed by QueryParser,
- * so no manual tokenization or escaping is applied here.
+ * <p>An ordinary word is looked up in {@link #FIELDS}, taken apart in each field the way the index took
+ * that field apart, and a page's score is the sum over the fields weighted by {@link #BOOSTS}.
+ *
+ * <p>A name such as a document id ({@link DocIdWords}) is not taken apart. It selects, in this order and
+ * above every page that only ordinary words select: the pages that have the name, the pages whose id or
+ * address has its parts in a row, and the pages that mention it. Nothing else matches it.
+ *
+ * <p>Lucene's own notation (fields, quotes, {@code OR}, {@code NOT}, {@code *}, {@code ^}) works as the
+ * search page's help says.
  */
-class LuceneQueryBuilder {
+final class LuceneQueryBuilder {
 
-    /**
-     * The fields a search reads, in the order they are tried.
-     *
-     * <p>Returned as a fresh array each call because the callers pass it straight into Lucene,
-     * which takes a {@code String[]} and could write into a shared one.
-     *
-     * @return the field names
-     */
-    static String[] fields() {
-        return FIELDS.clone();
-    }
-
-    private static final String[] FIELDS =
-        {"title_idx", "doc_id_idx", "path_tokens", "tags", "body"};
+    /** The fields an ordinary word is looked up in. */
+    private static final List<String> FIELDS = List.of("title_idx", "doc_id_idx", "path_tokens", "tags", "body");
 
     /**
      * How heavily a match in each field counts, against a body match counting one.
@@ -37,10 +46,6 @@ class LuceneQueryBuilder {
      *
      * <p>Repeating a term in the body does not compete with a title match at either weight. Forty
      * body mentions score 0.17 and four hundred score 0.18, because BM25 saturates term frequency.
-     *
-     * <p>These weights were written out at four call sites, which meant the same search could rank
-     * differently depending on whether it came from the portal, the search server or the MCP
-     * handler. They are stated once here.
      */
     static final Map<String, Float> BOOSTS = Map.of(
         "title_idx", 10.0f,
@@ -49,22 +54,102 @@ class LuceneQueryBuilder {
         "tags", 2.0f,
         "body", 1.0f);
 
+    /** The fields the index splits at underscores. */
+    private static final List<String> SPLIT_FIELDS = List.of("doc_id_idx", "path_tokens");
+
+    // What a name adds to a page's score. The steps are wider than any sum of ordinary matches.
+    private static final float HAS_NAME = 1_000_000f;
+    private static final float HAS_PARTS = 100_000f;
+    private static final float MENTIONS = 10_000f;
+
+    private LuceneQueryBuilder() {
+    }
+
     /**
-     * Builds an OR query expression across all given fields with optional per-field boosts.
-     *
-     * @param fields   field names to search
-     * @param boosts   per-field boost factors (fields absent from the map default to 1.0)
-     * @param queryStr the raw user query — passed through unchanged so the analyzer handles it
-     * @return a Lucene query string ready to pass to QueryParser
+     * @param typed    what the reader typed
+     * @param analyzer the analyzer of the index, field by field ({@link SearchIndexer#analyzerFor})
+     * @param operator whether a page needs every word ({@code AND}) or one of them ({@code OR})
      */
-    static String build(String[] fields, Map<String, Float> boosts, String queryStr) {
-        var sb = new StringBuilder();
-        for (String field : fields) {
-            if (sb.length() > 0) sb.append(" OR ");
-            sb.append(field).append(":(").append(queryStr).append(")");
-            Float boost = boosts != null ? boosts.get(field) : null;
-            if (boost != null && boost != 1.0f) sb.append("^").append(boost);
+    static Query build(String typed, Analyzer analyzer, QueryParser.Operator operator) throws ParseException {
+        Parser parser = new Parser(analyzer);
+        parser.setDefaultOperator(operator);
+        // Word by word: Lucene would otherwise hand over "a b" as one text, and want a and b in the same field.
+        parser.setSplitOnWhitespace(true);
+        return parser.parse(typed);
+    }
+
+    /**
+     * How a page with this score matched a name: 3 it has the name, 2 its parts, 1 it mentions the name,
+     * 0 not at all. Orders the results of separate searches, whose scores cannot be compared otherwise.
+     */
+    static int nameRank(float score) {
+        return score >= HAS_NAME ? 3 : score >= HAS_PARTS ? 2 : score >= MENTIONS ? 1 : 0;
+    }
+
+    private static final class Parser extends MultiFieldQueryParser {
+
+        Parser(Analyzer analyzer) {
+            super(FIELDS.toArray(String[]::new), analyzer, BOOSTS);
         }
-        return sb.toString();
+
+        @Override
+        protected Query getFieldQuery(String field, String text, boolean quoted) throws ParseException {
+            if (field != null) {
+                boolean inARow = quoted || SPLIT_FIELDS.contains(field) && text.contains("_");
+                return super.getFieldQuery(field, text, inARow);
+            }
+            String name = DocIdWords.of(text);
+            return name != null ? nameQuery(name) : wordQuery(text, quoted);
+        }
+
+        /** A quoted phrase with a distance, {@code "a b"~3}; a name has no words to be apart. */
+        @Override
+        protected Query getFieldQuery(String field, String text, int slop) throws ParseException {
+            if (field == null && DocIdWords.of(text) != null) return getFieldQuery(null, text, true);
+            return super.getFieldQuery(field, text, slop);
+        }
+
+        /** The word in any of the fields; {@code null}, which drops it, when the text field ignores it ("the"). */
+        private Query wordQuery(String text, boolean quoted) throws ParseException {
+            if (super.getFieldQuery("body", text, quoted) == null) return null;
+            BooleanQuery.Builder any = new BooleanQuery.Builder();
+            for (String f : FIELDS) {
+                Query q = super.getFieldQuery(f, text, quoted);
+                if (q != null) any.add(new BoostQuery(q, BOOSTS.get(f)), BooleanClause.Occur.SHOULD);
+            }
+            return any.build();
+        }
+
+        private Query nameQuery(String name) throws ParseException {
+            BooleanQuery.Builder any = new BooleanQuery.Builder();
+            any.add(step(new TermQuery(new Term(SearchIndexer.EXACT_ID, name)), HAS_NAME), BooleanClause.Occur.SHOULD);
+            BooleanQuery.Builder parts = new BooleanQuery.Builder();
+            for (String f : SPLIT_FIELDS) {
+                Query q = super.getFieldQuery(f, name, true);
+                if (q != null) parts.add(q, BooleanClause.Occur.SHOULD);
+            }
+            any.add(step(parts.build(), HAS_PARTS), BooleanClause.Occur.SHOULD);
+            any.add(step(new TermQuery(new Term(SearchIndexer.MENTIONED_IDS, name)), MENTIONS), BooleanClause.Occur.SHOULD);
+            return any.build();
+        }
+
+        /** {@code FrameIpv4_26*}: the beginning of a name, which no field that splits names could match. */
+        @Override
+        protected Query getPrefixQuery(String field, String text) throws ParseException {
+            if (field != null || !text.contains("_")) return super.getPrefixQuery(field, text);
+            String start = DocIdWords.withoutOrder(text).toLowerCase(java.util.Locale.ROOT);
+            return new BooleanQuery.Builder()
+                    .add(step(new PrefixQuery(new Term(SearchIndexer.EXACT_ID, start)), HAS_NAME), BooleanClause.Occur.SHOULD)
+                    .add(step(new PrefixQuery(new Term(SearchIndexer.MENTIONED_IDS, start)), MENTIONS), BooleanClause.Occur.SHOULD)
+                    .build();
+        }
+
+        /** {@code query}'s pages, all lifted by {@code height}, and among themselves in the order it ranks them. */
+        private static Query step(Query query, float height) {
+            return new BooleanQuery.Builder()
+                    .add(new BoostQuery(new ConstantScoreQuery(query), height), BooleanClause.Occur.MUST)
+                    .add(query, BooleanClause.Occur.SHOULD)
+                    .build();
+        }
     }
 }

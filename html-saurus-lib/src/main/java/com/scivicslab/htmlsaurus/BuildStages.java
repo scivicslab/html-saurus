@@ -4,7 +4,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import com.scivicslab.pojoactor.core.ActorRef;
 import com.scivicslab.pojoactor.core.ActorSystem;
@@ -96,6 +98,50 @@ public final class BuildStages {
         return buildSerially(outDir, into -> buildInto(docsDir, into, production, threads));
     }
 
+    /**
+     * Brings a development site up to date by writing only the pages whose documents changed since the
+     * last build ({@link SiteBuilder#update}), into {@code outDir} itself. Builds every page, as
+     * {@link #build} does, when that is not enough: there was no such build, or something that every
+     * page shows has changed. The link check covers the pages written.
+     *
+     * @return {@code false} when the build failed
+     */
+    public static boolean buildChanged(Path docsDir, Path outDir, int threads) {
+        // Refusing a site with a broken link means checking the whole of it before it is put in place.
+        if (linkPolicy == LinkPolicy.FAIL) return build(docsDir, outDir, false, threads);
+        Path target = outDir.toAbsolutePath().normalize();
+        return inTurn(target, () -> {
+            Boolean updated = updateInPlace(docsDir, target, threads);
+            return updated != null ? updated
+                    : buildAndSwap(target, into -> buildInto(docsDir, into, false, threads));
+        });
+    }
+
+    /** Whether the update succeeded, or {@code null} when every page has to be built. */
+    private static Boolean updateInPlace(Path docsDir, Path outDir, int threads) {
+        if (BuildRecord.load(outDir) == null) return null;
+        try {
+            regenerateSources(docsDir);
+            List<LocaleSite> sites = localeSites(docsDir, outDir);
+            Set<String> written = new HashSet<>();
+            for (LocaleSite site : sites) {
+                Set<String> pages = site.builder(false, threads).update();
+                // The locales already updated are built again with the rest.
+                if (pages == null) return null;
+                String under = outDir.relativize(site.outDir()).toString().replace('\\', '/');
+                for (String page : pages) written.add(under.isEmpty() ? page : under + "/" + page);
+            }
+            System.out.println("  build done : " + docsDir + " (" + written.size() + " changed page(s))");
+            if (linkPolicy == LinkPolicy.WARN && !written.isEmpty()) {
+                reportBrokenLinks(outDir, docsDir.getParent(), 20, written);
+            }
+            return true;
+        } catch (IOException e) {
+            System.err.println("Build failed: " + e.getMessage());
+            return false;
+        }
+    }
+
     /** Writes a whole site into the directory it is given; {@code false} when the site could not be written. */
     @FunctionalInterface
     interface SiteWriter {
@@ -105,11 +151,19 @@ public final class BuildStages {
     /** The turn-taking and the swap, with the writing of the site left to {@code writer}. */
     static boolean buildSerially(Path outDir, SiteWriter writer) {
         Path target = outDir.toAbsolutePath().normalize();
-        // One build of a site at a time: a second request waits for its turn instead of walking
-        // over the files the first is writing (the turn is an actor's queue, not a lock).
-        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(BuildGates.gate(), "html:" + target);
+        return inTurn(target, () -> buildAndSwap(target, writer));
+    }
+
+    /** One build of a site at a time: a second request waits for its turn instead of walking over the files the first is writing. */
+    private static boolean inTurn(Path target, ProjectBuildGate.Work<Boolean> build) {
+        return inTurn("html", target, build);
+    }
+
+    /** One writer of {@code target} at a time, in this process (an actor's queue) and among all of them ({@link SiteLock}). */
+    static <R> R inTurn(String what, Path target, ProjectBuildGate.Work<R> work) {
+        ProjectBuildGate.Turn turn = new ProjectBuildGate.Turn(BuildGates.gate(), what + ":" + target);
         try {
-            return turn.run(() -> buildAndSwap(target, writer));
+            return turn.run(() -> SiteLock.holding(what, target, work));
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -146,6 +200,11 @@ public final class BuildStages {
         Path staging = stagingDir(outDir);
         Path retired = retiredDir(outDir);
         try {
+            // A swap that was killed between its two renames: the old site is the only one there is.
+            if (!Files.exists(outDir) && Files.exists(retired)) {
+                Files.deleteIfExists(retired.resolve(IGNORE_FILE));
+                Files.move(retired, outDir);
+            }
             deleteTree(staging);   // what a build that was killed left behind
             deleteTree(retired);   // what a swap that was killed left behind
         } catch (IOException e) {
@@ -220,44 +279,56 @@ public final class BuildStages {
         static ActorRef<ProjectBuildGate> gate() { return GATE; }
     }
 
+    /** Regenerates the files beside the Markdown that the pages are built from. */
+    private static void regenerateSources(Path docsDir) {
+        if (skipDiagrams) return;
+        // Figures first: the .png a page embeds is regenerated from its .jsh when out of date,
+        // so a document and its diagrams are never out of step (DiagramBuilder).
+        DiagramBuilder.rebuild(docsDir);
+        // The .md a page is built from is regenerated from its .lisp when out of date, for the
+        // same reason (RuleFileBuilder).
+        RuleFileBuilder.rebuild(docsDir);
+    }
+
+    /** One locale of a site: its documents, its directory, and the locales it links to. */
+    private record LocaleSite(Path docsDir, Path outDir, String locale, String defaultLocale, List<String> locales) {
+        SiteBuilder builder(boolean production, int threads) {
+            SiteBuilder builder = new SiteBuilder(docsDir, outDir, production, locale, defaultLocale, locales);
+            return threads > 0 ? builder.threads(threads) : builder;
+        }
+    }
+
+    /** The locales that have documents, the default one first. */
+    private static List<LocaleSite> localeSites(Path docsDir, Path outDir) {
+        Path projectDir = docsDir.getParent();
+        String[] i18n = Projects.readI18nConfig(projectDir);
+        String defaultLocale = i18n.length > 0 ? i18n[0] : null;
+        List<String> locales = new ArrayList<>();
+        if (defaultLocale != null) locales.add(defaultLocale);
+        for (int i = 1; i < i18n.length; i++) {
+            if (Projects.hasMarkdownFiles(localeDocs(projectDir, i18n[i]))) locales.add(i18n[i]);
+        }
+        List<LocaleSite> sites = new ArrayList<>();
+        sites.add(new LocaleSite(docsDir, outDir, defaultLocale, defaultLocale, List.copyOf(locales)));
+        for (int i = 1; i < locales.size(); i++) {
+            String locale = locales.get(i);
+            sites.add(new LocaleSite(localeDocs(projectDir, locale), outDir.resolve(locale), locale, defaultLocale,
+                    List.copyOf(locales)));
+        }
+        return sites;
+    }
+
+    private static Path localeDocs(Path projectDir, String locale) {
+        return projectDir.resolve("i18n/" + locale + "/docusaurus-plugin-content-docs/current");
+    }
+
     private static boolean buildInto(Path docsDir, Path outDir, boolean production, int threads) {
         try {
-            // Figures first: the .png a page embeds is regenerated from its .jsh when out of date,
-            // so a document and its diagrams are never out of step (DiagramBuilder).
-            if (!skipDiagrams) DiagramBuilder.rebuild(docsDir);
-            // The .md a page is built from is regenerated from its .lisp when out of date, for the
-            // same reason (RuleFileBuilder).
-            if (!skipDiagrams) RuleFileBuilder.rebuild(docsDir);
+            regenerateSources(docsDir);
             Path projectDir = docsDir.getParent();
-            String[] i18n = Projects.readI18nConfig(projectDir);
-            String defaultLocale = i18n.length > 0 ? i18n[0] : null;
-
-            // Collect locales that have actual docs (default + alternates with i18n content)
-            List<String> availableLocales = new ArrayList<>();
-            if (defaultLocale != null) availableLocales.add(defaultLocale);
-            for (int i = 1; i < i18n.length; i++) {
-                Path localeDocs = projectDir.resolve(
-                    "i18n/" + i18n[i] + "/docusaurus-plugin-content-docs/current");
-                if (Projects.hasMarkdownFiles(localeDocs)) availableLocales.add(i18n[i]);
-            }
-            List<String> localeList = List.copyOf(availableLocales);
-
-            // Build default locale
-            SiteBuilder defaultBuilder = new SiteBuilder(docsDir, outDir, production, defaultLocale, defaultLocale, localeList);
-            if (threads > 0) defaultBuilder.threads(threads);
-            defaultBuilder.build();
-            System.out.println("  build done : " + docsDir);
-
-            // Build each alternate locale
-            for (int i = 1; i < localeList.size(); i++) {
-                String locale = localeList.get(i);
-                Path localeDocs = projectDir.resolve(
-                    "i18n/" + locale + "/docusaurus-plugin-content-docs/current");
-                Path localeOut = outDir.resolve(locale);
-                SiteBuilder localeBuilder = new SiteBuilder(localeDocs, localeOut, production, locale, defaultLocale, localeList);
-                if (threads > 0) localeBuilder.threads(threads);
-                localeBuilder.build();
-                System.out.println("  build done : " + localeDocs);
+            for (LocaleSite site : localeSites(docsDir, outDir)) {
+                site.builder(production, threads).build();
+                System.out.println("  build done : " + site.docsDir());
             }
             if (linkPolicy == LinkPolicy.IGNORE) return true;
             boolean strict = linkPolicy == LinkPolicy.FAIL;
@@ -286,9 +357,14 @@ public final class BuildStages {
      * @return the number of broken references found, or {@code -1} when the site could not be read
      */
     public static int reportBrokenLinks(Path outDir, Path projectRoot, int limit) {
+        return reportBrokenLinks(outDir, projectRoot, limit, null);
+    }
+
+    /** As the public method, for the pages in {@code only}, or for all of them when it is null. */
+    private static int reportBrokenLinks(Path outDir, Path projectRoot, int limit, Set<String> only) {
         List<LinkChecker.Finding> findings;
         try {
-            findings = LinkChecker.checkInternal(outDir, projectRoot);
+            findings = LinkChecker.checkInternal(outDir, projectRoot, only);
         } catch (IOException e) {
             System.err.println("Link check failed: " + e.getMessage());
             return -1;
@@ -317,13 +393,28 @@ public final class BuildStages {
      * @param production whether to use production-mode clean URLs in the index
      */
     public static void reindexAll(Path projectDir, boolean production) {
+        indexLocales(projectDir, production, false);
+    }
+
+    /**
+     * As {@link #reindexAll} for a development site, but leaving out the locales whose documents have
+     * not changed since they were indexed.
+     *
+     * @return how many indexes were rebuilt
+     */
+    public static int reindexChanged(Path projectDir) {
+        return indexLocales(projectDir, false, true);
+    }
+
+    private static int indexLocales(Path projectDir, boolean production, boolean onlyChanged) {
+        int written = 0;
         String[] i18n = Projects.readI18nConfig(projectDir);
         String defaultLocale = i18n.length > 0 ? i18n[0] : null;
         Path baseIndexDir = projectDir.resolve("search-index");
 
         // Index default locale, with the blog posts that sit beside its docs
-        reindex(projectDir.resolve("docs"), baseIndexDir, defaultLocale, defaultLocale, production,
-                projectDir.resolve("blog"));
+        if (index(projectDir.resolve("docs"), baseIndexDir, defaultLocale, defaultLocale, production,
+                projectDir.resolve("blog"), onlyChanged)) written++;
 
         // Index alternate locales
         for (int i = 1; i < i18n.length; i++) {
@@ -331,10 +422,11 @@ public final class BuildStages {
             Path localeDocs = projectDir.resolve(
                 "i18n/" + locale + "/docusaurus-plugin-content-docs/current");
             if (Projects.hasMarkdownFiles(localeDocs)) {
-                reindex(localeDocs, baseIndexDir.resolve(locale), locale, defaultLocale, production,
-                        projectDir.resolve("i18n/" + locale + "/docusaurus-plugin-content-blog"));
+                if (index(localeDocs, baseIndexDir.resolve(locale), locale, defaultLocale, production,
+                        projectDir.resolve("i18n/" + locale + "/docusaurus-plugin-content-blog"), onlyChanged)) written++;
             }
         }
+        return written;
     }
 
     /**
@@ -375,12 +467,25 @@ public final class BuildStages {
      */
     public static void reindex(Path docsDir, Path indexDir, String locale, String defaultLocale,
                         boolean production, Path blogDir) {
-        try {
-            Files.createDirectories(indexDir);
-            new SearchIndexer(docsDir, indexDir, locale, defaultLocale, production, blogDir).index();
-            System.out.println("  index done : " + indexDir);
-        } catch (IOException e) {
-            System.err.println("Index failed: " + e.getMessage());
-        }
+        index(docsDir, indexDir, locale, defaultLocale, production, blogDir, false);
+    }
+
+    /** Writes one index, unless {@code onlyChanged} and it is up to date; whether it was written. */
+    private static boolean index(Path docsDir, Path indexDir, String locale, String defaultLocale,
+                                 boolean production, Path blogDir, boolean onlyChanged) {
+        Path target = indexDir.toAbsolutePath().normalize();
+        return inTurn("index", target, () -> {
+            try {
+                Files.createDirectories(target);
+                SearchIndexer indexer = new SearchIndexer(docsDir, target, locale, defaultLocale, production, blogDir);
+                if (onlyChanged && indexer.isUpToDate()) return false;
+                indexer.index();
+                System.out.println("  index done : " + indexDir);
+                return true;
+            } catch (IOException e) {
+                System.err.println("Index failed: " + e.getMessage());
+                return false;
+            }
+        });
     }
 }
