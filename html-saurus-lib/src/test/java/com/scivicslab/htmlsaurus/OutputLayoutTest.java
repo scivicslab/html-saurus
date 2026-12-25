@@ -131,8 +131,8 @@ class OutputLayoutTest {
             writeSameNameDoc(proj.resolve("docs"));
             build(proj, production);
 
-            String html = Files.readString(
-                    proj.resolve("static-html/guides/security_policy/ISMS_Certificate/index.html"));
+            String html = SharedSidebar.pageWith(proj.resolve("static-html"),
+                    "guides/security_policy/ISMS_Certificate/index.html");
             assertFalse(html.contains("ISMS_Certificate.html"),
                     "production=" + production + ": no link names a .html page file");
 

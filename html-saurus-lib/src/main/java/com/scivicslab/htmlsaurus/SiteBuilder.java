@@ -42,7 +42,7 @@ public class SiteBuilder {
     private final String defaultLocale;
     /** All available locale codes in display order (including currentLocale); empty if i18n is not configured. */
     private final List<String> allLocales;
-    /** The pages that feeds and the sitemap list, in the order of the source files; filled after the conversion has ended. */
+    /** The pages that feeds and the sitemap list, in the order of the source files; filled when every page is written. */
     private final List<PageInfo> builtPages = new ArrayList<>();
 
     private final PageRenderer pageRenderer;
@@ -142,31 +142,260 @@ public class SiteBuilder {
     }
 
     /**
-     * Builds the entire static site. Walks the docs directory, converts each Markdown file
-     * to HTML, copies non-Markdown assets, and generates an {@code index.html} that redirects
-     * to the first page.
+     * Builds the entire static site into an emptied output directory: every document is converted to
+     * HTML, the other files are copied, and {@code index.html} leads to the first page.
      *
      * @throws IOException if file I/O fails
      */
     public void build() throws IOException {
         cleanOutputDirectory();
+        write(null);
+    }
 
+    /**
+     * Brings the site in the output directory up to date with the documents: writes the pages of the
+     * documents that were added or changed since the last build, and removes what the removed and moved
+     * ones left. The sidebar is one file for all pages, so it is current on the pages left as they are;
+     * their links to the previous and the next page may not be.
+     *
+     * @return the pages written, as paths in the site such as {@code guide/intro/index.html}; or
+     *         {@code null}, with nothing written, when only {@link #build} gives a correct site: there
+     *         is no record of the last build, or something that every page shows has changed
+     * @throws IOException if file I/O fails
+     */
+    Set<String> update() throws IOException {
+        BuildRecord previous = production ? null : BuildRecord.load(outDir);
+        return previous == null ? null : write(previous);
+    }
+
+    /**
+     * Writes the outputs that differ from {@code previous}, or all of them when it is null.
+     *
+     * @return the pages written, or null when {@code previous} is of no use; see {@link #update}
+     */
+    private Set<String> write(BuildRecord previous) throws IOException {
         SiteNode root = navBuilder.build();
         BlogBuilder blogBuilder = new BlogBuilder(outDir, converter, currentLocale, defaultLocale, this);
         BlogContent blog = collectBlogPosts(blogBuilder, root);
+        String fingerprint = fingerprint(root);
+        if (previous != null && !previous.fingerprint().equals(fingerprint)) return null;
+
+        // The date of a page is that of its file's last commit, so a commit changes the page and not the file.
+        String head = production ? "" : GitHistory.head(docsDir);
+        Set<String> committed = previous == null ? Set.of()
+                : GitHistory.changedBetween(docsDir, previous.head(), head);
+        if (committed == null) return null;
+
+        // The state of the files is taken before any is read: one saved meanwhile is found changed next time.
+        Map<String, BuildRecord.Stamp> assets = new TreeMap<>();
+        Map<String, BuildRecord.Stamp> documents = new TreeMap<>();
+        scanSources(assets, documents);
+        Set<String> changedDirs = previous == null ? Set.of() : directoriesThatDiffer(previous.assets(), assets);
+        Set<String> dirty = new HashSet<>();
+        Map<String, BuildRecord.Doc> docs = new LinkedHashMap<>();
+        for (Map.Entry<String, BuildRecord.Stamp> e : documents.entrySet()) {
+            String path = e.getKey();
+            BuildRecord.Doc known = previous == null ? null : previous.docs().get(path);
+            if (known != null && known.stamp().equals(e.getValue()) && !committed.contains(path)
+                    && !changedDirs.contains(BuildRecord.directoryOf(path))) {
+                docs.put(path, known);
+            } else {
+                dirty.add(path);
+                docs.put(path, examine(path, e.getValue()));
+            }
+        }
+        BuildRecord now = new BuildRecord(fingerprint, head, assets, docs, Set.of());
+
+        Map<String, BuildRecord.Output> wanted = now.outputs();
+        Set<String> toWrite = new LinkedHashSet<>(wanted.keySet());
+        if (previous != null) {
+            Map<String, BuildRecord.Output> present = previous.outputs();
+            toWrite.removeIf(out -> {
+                BuildRecord.Output o = wanted.get(out);
+                boolean rendered = o.kind() != BuildRecord.Kind.COPY;
+                return o.equals(present.get(out)) && !(rendered && dirty.contains(o.source()))
+                        && !previous.unfinished().contains(out) && Files.exists(outDir.resolve(out));
+            });
+            Set<String> stale = new TreeSet<>(present.keySet());
+            stale.addAll(previous.unfinished());
+            stale.removeAll(wanted.keySet());
+            stale.remove("index.html");   // the redirect takes its place below
+            // Said before the first change, so that a build that is stopped half way is made good by the next.
+            Set<String> touched = new HashSet<>(stale);
+            touched.addAll(toWrite);
+            touched.addAll(previous.unfinished());
+            previous.withUnfinished(touched).save(outDir);
+            for (String out : stale) remove(out);
+        }
 
         List<SiteNode> pageOrder = flattenOrder(root.children());
-        List<Path[]> mdFiles = collectSourceFilesAndCopyAssets();
-
-        convertMarkdownFiles(mdFiles, root, pageOrder);
-        copySiblingAssetsIntoPageDirectories(mdFiles);
+        Set<String> pages = new LinkedHashSet<>();
+        List<Path[]> mdFiles = new ArrayList<>();
+        for (String out : toWrite) {
+            BuildRecord.Output o = wanted.get(out);
+            if (o.kind() == BuildRecord.Kind.COPY) {
+                copyInto(docsDir.resolve(o.source()), outDir.resolve(out));
+            } else {
+                pages.add(out);
+                if (o.kind() == BuildRecord.Kind.PAGE) {
+                    mdFiles.add(new Path[] {docsDir.resolve(o.source()), Path.of(o.source())});
+                }
+            }
+        }
+        List<PageInfo> infos = convertMarkdownFiles(mdFiles, root, pageOrder);
+        for (int i = 0; i < infos.size(); i++) {
+            PageInfo info = infos.get(i);
+            docs.computeIfPresent(mdFiles.get(i)[1].toString().replace('\\', '/'), (path, d) ->
+                    new BuildRecord.Doc(d.stamp(), d.base(), d.homepage(), d.siblings(), info));
+        }
         if (production) writeSearchPage(root);
-        writeRootIndex(mdFiles, root, pageOrder);
+        String homepage = now.homepage();
+        if (homepage == null) {
+            writeRootRedirect(root);
+        } else if (pages.contains("index.html")) {
+            convertPageAsRoot(docsDir.resolve(homepage), Path.of(homepage), root, pageOrder);
+        }
+        if (!production) {
+            writeFile(outDir.resolve(PageRenderer.SIDEBAR_FILE), pageRenderer.renderSidebarFile(root));
+        }
+        builtPages.clear();
+        for (BuildRecord.Doc d : docs.values()) {
+            if (d.info() != null) builtPages.add(d.info());
+        }
         writeFeeds();
 
-        if (!blog.posts().isEmpty()) {
+        // A changed post changes the fingerprint, so an update never has blog pages to write.
+        if (previous == null && !blog.posts().isEmpty()) {
             blogBuilder.buildBlog(blog.posts(), blog.byTag(), root);
         }
+        if (!production) now.save(outDir);
+        return pages;
+    }
+
+    /** What the program is: pages written by another build of html-saurus are out of date. */
+    private static final String PROGRAM = programStamp();
+
+    private static String programStamp() {
+        try {
+            Path code = Path.of(SiteBuilder.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            BuildRecord.Stamp stamp = stampOf(Files.readAttributes(code, BasicFileAttributes.class));
+            return stamp.size() + ":" + stamp.modified();
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
+    /**
+     * Notes which build of html-saurus is running. Called when a server starts: noted at the first
+     * build instead, it would be that of a newer jar put in place while the server was running.
+     */
+    static void noteProgram() {
+        // Initialising the class is what reads it.
+    }
+
+    /** Whether the program's file is still the one that is running. */
+    static boolean programIsUnchanged() {
+        return PROGRAM.equals(programStamp());
+    }
+
+    /**
+     * What every page depends on, as one text: the program, the project's settings, the names of the
+     * sections in the top bar, the files under {@code static/} and the blog.
+     */
+    private String fingerprint(SiteNode root) throws IOException {
+        if (production) return "";
+        Path projectRoot = ConfigReader.findProjectRoot(docsDir);
+        StringBuilder sb = new StringBuilder(PROGRAM);
+        sb.append('\n').append(config).append('\n').append(BasePath.current().prefix())
+          .append('\n').append(projectDirName(projectRoot)).append('\n').append(sourceRoot(projectRoot))
+          .append('\n').append(currentLocale).append('\n').append(defaultLocale).append('\n').append(allLocales);
+        for (SiteNode section : root.children()) {
+            if (section.isDir()) sb.append("\nsection ").append(dirNameForSection(section));
+        }
+        appendListing(sb, projectRoot.resolve("static"));
+        appendListing(sb, blogDirectory());
+        try {
+            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(sb.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Appends every file under {@code dir}, sorted, with its size and time. */
+    private static void appendListing(StringBuilder sb, Path dir) throws IOException {
+        sb.append("\ndir ").append(dir.getFileName());
+        if (!Files.isDirectory(dir)) return;
+        Map<String, BuildRecord.Stamp> files = new TreeMap<>();
+        Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                files.put(dir.relativize(file).toString(), stampOf(attrs));
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        files.forEach((path, stamp) -> sb.append('\n').append(path).append(' ').append(stamp));
+    }
+
+    private static BuildRecord.Stamp stampOf(BasicFileAttributes attrs) {
+        return new BuildRecord.Stamp(attrs.size(), attrs.lastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS));
+    }
+
+    /** The directories holding a file that only one of the two lists has, or has in another state. */
+    private static Set<String> directoriesThatDiffer(Map<String, BuildRecord.Stamp> before,
+                                                     Map<String, BuildRecord.Stamp> after) {
+        Set<String> dirs = new HashSet<>();
+        before.forEach((path, stamp) -> {
+            if (!stamp.equals(after.get(path))) dirs.add(BuildRecord.directoryOf(path));
+        });
+        after.forEach((path, stamp) -> {
+            if (!before.containsKey(path)) dirs.add(BuildRecord.directoryOf(path));
+        });
+        return dirs;
+    }
+
+    /** Reads from a document where its page goes and which files beside it the page needs. */
+    private BuildRecord.Doc examine(String path, BuildRecord.Stamp stamp) throws IOException {
+        Path file = docsDir.resolve(path);
+        Path rel = Path.of(path);
+        String source = Files.readString(file);
+        String base = cleanBaseFor(rel, converter.parseFrontmatter(source)[2]);
+        // A same-name page whose id does not rename its directory is written into the very
+        // directory the files are copied to, so there is nothing to copy for it.
+        String mirrored = cleanRelPath(rel.getParent() == null ? "" : rel.getParent().toString().replace('\\', '/'));
+        List<String> siblings = base.equals(mirrored) ? List.of() : List.copyOf(referencedSiblings(file));
+        return new BuildRecord.Doc(stamp, base, hasRootSlug(source), siblings, null);
+    }
+
+    /** Removes one output, and the directories that hold nothing after it. */
+    private void remove(String out) throws IOException {
+        Path file = outDir.resolve(out);
+        if (Files.isDirectory(file)) return;
+        Files.deleteIfExists(file);
+        for (Path dir = file.getParent(); dir != null && !dir.equals(outDir); dir = dir.getParent()) {
+            try {
+                Files.deleteIfExists(dir);
+            } catch (DirectoryNotEmptyException e) {
+                return;
+            }
+        }
+    }
+
+    /** Puts a file in place whole: a reader who asks for it meanwhile gets the old one. */
+    private static void writeFile(Path file, String text) throws IOException {
+        Path temp = file.resolveSibling(file.getFileName() + ".tmp");
+        Files.createDirectories(file.getParent());
+        Files.writeString(temp, text);
+        Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** As {@link #writeFile}, with the content of {@code source}. A name that a page's directory has is left. */
+    private static void copyInto(Path source, Path dest) throws IOException {
+        if (Files.isDirectory(dest)) return;
+        Files.createDirectories(dest.getParent());
+        Path temp = dest.resolveSibling(dest.getFileName() + ".tmp");
+        Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING);
+        Files.move(temp, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
     /** The blog posts of one project, in display order, and the same posts grouped by tag. */
@@ -204,11 +433,7 @@ public class SiteBuilder {
     private BlogContent collectBlogPosts(BlogBuilder blogBuilder, SiteNode root) throws IOException {
         List<BlogBuilder.BlogPost> blogPosts = new ArrayList<>();
         Map<String, List<BlogBuilder.BlogPost>> blogByTag = new LinkedHashMap<>();
-        Path projectRoot = ConfigReader.findProjectRoot(docsDir);
-        boolean isNonDefaultLocale = currentLocale != null && !currentLocale.equals(defaultLocale);
-        Path blogSrcDir = isNonDefaultLocale
-                ? projectRoot.resolve("i18n/" + currentLocale + "/docusaurus-plugin-content-blog")
-                : projectRoot.resolve("blog");
+        Path blogSrcDir = blogDirectory();
         if (!Files.exists(blogSrcDir) || !Files.isDirectory(blogSrcDir)) {
             return new BlogContent(blogPosts, blogByTag);
         }
@@ -244,36 +469,36 @@ public class SiteBuilder {
         return new BlogContent(blogPosts, blogByTag);
     }
 
-    /**
-     * Walks the docs directory once. Non-Markdown files are copied to the output directory and the
-     * directory tree is created immediately; Markdown files are returned as {@code [file, rel]}
-     * pairs for conversion.
-     */
-    private List<Path[]> collectSourceFilesAndCopyAssets() throws IOException {
-        List<Path[]> mdFiles = new ArrayList<>();
+    /** Where this locale's blog posts are; the directory need not exist. */
+    private Path blogDirectory() {
+        Path projectRoot = ConfigReader.findProjectRoot(docsDir);
+        boolean isNonDefaultLocale = currentLocale != null && !currentLocale.equals(defaultLocale);
+        return isNonDefaultLocale
+                ? projectRoot.resolve("i18n/" + currentLocale + "/docusaurus-plugin-content-blog")
+                : projectRoot.resolve("blog");
+    }
+
+    /** Walks the docs directory once and notes the state of every document and of every other file. */
+    private void scanSources(Map<String, BuildRecord.Stamp> assets, Map<String, BuildRecord.Stamp> documents)
+            throws IOException {
         Files.walkFileTree(docsDir, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (HiddenPaths.isHidden(file)) return FileVisitResult.CONTINUE;   // no page, no copy
-                Path rel = docsDir.relativize(file);
-                if (file.toString().endsWith(".md")) {
-                    mdFiles.add(new Path[]{file, rel});
-                } else {
-                    Path dest = outDir.resolve(cleanRelPath(rel.toString().replace('\\', '/')));
-                    Files.createDirectories(dest.getParent());
-                    Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING);
-                }
+                String path = docsDir.relativize(file).toString().replace('\\', '/');
+                // What a symbolic link stands for is read and copied, so its state is the one that counts.
+                BuildRecord.Stamp stamp = stampOf(attrs.isSymbolicLink()
+                        ? Files.readAttributes(file, BasicFileAttributes.class) : attrs);
+                (path.endsWith(".md") ? documents : assets).put(path, stamp);
                 return FileVisitResult.CONTINUE;
             }
 
             @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                if (!dir.equals(docsDir) && HiddenPaths.isHidden(dir)) return FileVisitResult.SKIP_SUBTREE;
-                Files.createDirectories(outDir.resolve(cleanRelPath(docsDir.relativize(dir).toString().replace('\\', '/'))));
-                return FileVisitResult.CONTINUE;
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                return !dir.equals(docsDir) && HiddenPaths.isHidden(dir)
+                        ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
             }
         });
-        return mdFiles;
     }
 
     /**
@@ -282,9 +507,12 @@ public class SiteBuilder {
      * thread. A conversion is not only computation: it waits on a {@code git} process for the page's last-modified date and
      * on files, so it is not given to the managed thread pool, which is for computation (see
      * {@code BuildParallelization_260822_oo01}). The slices bound how many {@code git} processes run together.
+     *
+     * @return the pages' entries in the feeds, one per file in the same order; null for a site without feeds
      */
-    private void convertMarkdownFiles(List<Path[]> mdFiles, SiteNode root, List<SiteNode> pageOrder) {
-        builtPages.clear();
+    private List<PageInfo> convertMarkdownFiles(List<Path[]> mdFiles, SiteNode root, List<SiteNode> pageOrder) {
+        List<PageInfo> infos = new ArrayList<>(mdFiles.size());
+        if (mdFiles.isEmpty()) return infos;
         ActorSystem buildSystem = new ActorSystem("site-builder", 1);
         try {
             int slices = Math.max(1, Math.min(buildThreads, mdFiles.size()));
@@ -301,60 +529,19 @@ public class SiteBuilder {
             }
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
             // Each page reports its own entry; collecting them here, in file order, shares no list between the actors.
-            for (CompletableFuture<List<PageInfo>> f : futures) {
-                for (PageInfo info : f.join()) {
-                    if (info != null) builtPages.add(info);
-                }
-            }
+            for (CompletableFuture<List<PageInfo>> f : futures) infos.addAll(f.join());
+            return infos;
         } finally {
             buildSystem.terminate();
         }
     }
 
     /**
-     * A page that does not follow the same-name pattern lands in {@code dir/file/index.html}, one
-     * level deeper than its source directory. Copies each page's sibling assets into that directory
-     * so a relative {@code src="./img.png"} or {@code href="./paper.pdf"} resolves.
+     * Writes the root {@code index.html} of a site without a homepage: a redirect to the first page of
+     * the nav tree. A document carrying {@code slug: /} is the homepage and is rendered there instead
+     * ({@link #convertPageAsRoot}), because a browser may block a meta refresh.
      */
-    private void copySiblingAssetsIntoPageDirectories(List<Path[]> mdFiles) throws IOException {
-        for (Path[] pair : mdFiles) {
-            Path rel = pair[1];
-            String[] fm = converter.parseFrontmatter(Files.readString(pair[0]));
-            Path pageOutDir = outDir.resolve(cleanBaseFor(rel, fm[2]));
-
-            Path srcDir = pair[0].getParent();
-            // A same-name page whose id does not rename its directory is written into the very
-            // directory the files were mirrored to, so there is nothing to copy.
-            if (pageOutDir.equals(outDir.resolve(cleanRelPath(
-                    rel.getParent() == null ? "" : rel.getParent().toString().replace('\\', '/'))))) {
-                continue;
-            }
-            for (String name : referencedSiblings(pair[0])) {
-                Path asset = srcDir.resolve(name);
-                Path dest = pageOutDir.resolve(name);
-                if (Files.exists(dest)) continue;
-                Files.createDirectories(dest.getParent());
-                Files.copy(asset, dest);
-            }
-        }
-    }
-
-    /**
-     * Writes the site's root {@code index.html}. A document carrying {@code slug: /} is the
-     * homepage and is rendered there directly, because a browser may block a meta refresh.
-     * With no such document, writes a redirect to the first page of the nav tree.
-     */
-    private void writeRootIndex(List<Path[]> mdFiles, SiteNode root, List<SiteNode> pageOrder)
-            throws IOException {
-        for (Path[] pair : mdFiles) {
-            try {
-                if (hasRootSlug(Files.readString(pair[0]))) {
-                    convertPageAsRoot(pair[0], pair[1], root, pageOrder);
-                    return;
-                }
-            } catch (IOException ignored) {}
-        }
-
+    private void writeRootRedirect(SiteNode root) throws IOException {
         String h = root.href();
         String homeTarget = h != null ? (h.startsWith("/") ? h.substring(1) : h) : null;
         if (homeTarget == null || homeTarget.toLowerCase().startsWith("javascript:")) return;
@@ -364,7 +551,7 @@ public class SiteBuilder {
             + "<title>Redirecting...</title></head><body>"
             + "<p>Redirecting to <a href=\"" + targetEsc + "\">" + targetEsc + "</a>...</p>"
             + "</body></html>\n";
-        Files.writeString(outDir.resolve("index.html"), indexHtml);
+        writeFile(outDir.resolve("index.html"), indexHtml);
     }
 
     /** Marks where {@code SearchServer} writes the rendered results into the search page. */
@@ -470,7 +657,6 @@ public class SiteBuilder {
         // copied into that directory, so a relative src or href in the body resolves as written.
         String relStr = cleanBase + "/index.html";
         Path outFile = outDir.resolve(relStr);
-        Files.createDirectories(outFile.getParent());
 
         long depth = cleanBase.split("/").length;
         String prefix = "../".repeat((int) depth);
@@ -522,7 +708,7 @@ public class SiteBuilder {
 
         String html = renderPage(title, contentHtml, root, prefix, currentPath, topSection, rawRelPath,
                                   prevHref, prevLabel, nextHref, nextLabel, lastUpdated, fm[2], hasRuleFile(mdFile));
-        Files.writeString(outFile, html);
+        writeFile(outFile, html);
         System.out.println("  " + outFile);
         return info;
     }
@@ -572,21 +758,8 @@ public class SiteBuilder {
         String html = renderPage(title, contentHtml, root, prefix, currentPath, topSection, rawRelPath,
                                   prevHref, prevLabel, nextHref, nextLabel, lastUpdated, fm[2], hasRuleFile(mdFile));
         Path outFile = outDir.resolve("index.html");
-        Files.writeString(outFile, html);
+        writeFile(outFile, html);
         System.out.println("  " + outFile + " (root)");
-
-        // Copy non-MD sibling assets (images etc.) from the source directory to outDir root
-        // so that relative src="top_image.png" in root index.html resolves correctly.
-        Path srcDir = mdFile.getParent();
-        try (var siblings = Files.list(srcDir)) {
-            siblings.filter(f -> !Files.isDirectory(f) && !f.toString().endsWith(".md"))
-                    .forEach(asset -> {
-                        try {
-                            Path dest = outDir.resolve(asset.getFileName().toString());
-                            Files.copy(asset, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                        } catch (IOException ignored) {}
-                    });
-        }
     }
 
     static String stripNumericPrefix(String name) { return PageRenderer.stripNumericPrefix(name); }

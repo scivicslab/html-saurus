@@ -4,6 +4,7 @@ import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.AnalyzerWrapper;
 import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.Tokenizer;
+import org.apache.lucene.analysis.core.KeywordAnalyzer;
 import org.apache.lucene.analysis.core.LowerCaseFilter;
 import org.apache.lucene.analysis.ja.JapaneseAnalyzer;
 import org.apache.lucene.analysis.miscellaneous.PerFieldAnalyzerWrapper;
@@ -33,6 +34,16 @@ import java.util.regex.Pattern;
  * included for non-default locales).
  */
 public class SearchIndexer {
+
+    /** The names a page has (its id, its file's name) as whole words, in the form of {@link DocIdWords#normalize}. */
+    static final String EXACT_ID = "doc_id_exact";
+    /** The names a page mentions in its text or its description, in the same form. */
+    static final String MENTIONED_IDS = "id_refs";
+
+    /** Raised when the fields change; an index of another version is rebuilt by the next refresh, and serves until then. */
+    private static final String FORMAT = "2";
+    /** The key under which an index states what it was made from; see {@link #sourceState}. */
+    private static final String SOURCE_STATE = "source-state";
 
     private final Path docsDir;
     private final Path indexDir;
@@ -166,13 +177,9 @@ public class SearchIndexer {
     }
 
     public void index() throws IOException {
-        Analyzer baseAnalyzer = isJapanese() ? new JapaneseAnalyzer() : new StandardAnalyzer();
-        Analyzer analyzer = new PerFieldAnalyzerWrapper(baseAnalyzer,
-                Map.of("doc_id_idx", underscoreAnalyzer(),
-                       "path_tokens", underscoreAnalyzer(),
-                       "date", underscoreAnalyzer(),
-                       "body_ng", shingleAnalyzer(baseAnalyzer)));
-        var config = new IndexWriterConfig(analyzer);
+        // Taken before the files are read: one that changes meanwhile leaves the index out of date.
+        String state = sourceState();
+        var config = new IndexWriterConfig(analyzerFor(locale));
         config.setOpenMode(IndexWriterConfig.OpenMode.CREATE);
         clearUnreadableIndex(indexDir);
 
@@ -212,11 +219,62 @@ public class SearchIndexer {
                     }
                 });
             }
+            writer.setLiveCommitData(Map.of(SOURCE_STATE, state).entrySet());
         }
     }
 
-    private boolean isJapanese() {
-        return locale == null || locale.equals("ja");
+    /** Whether the index was made from the files as they are now, by this version of the indexer. */
+    boolean isUpToDate() throws IOException {
+        if (!opens(indexDir)) return false;
+        try (var dir = new NIOFSDirectory(indexDir)) {
+            return sourceState().equals(SegmentInfos.readLatestCommit(dir).getUserData().get(SOURCE_STATE));
+        }
+    }
+
+    /** What an index is made from, as one text: the path, size and time of every document, and the settings. */
+    private String sourceState() throws IOException {
+        var files = new java.util.TreeMap<String, String>();
+        for (Path root : blogDir == null ? List.of(docsDir) : List.of(docsDir, blogDir)) {
+            if (!Files.isDirectory(root)) continue;
+            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    return !dir.equals(root) && HiddenPaths.isHidden(dir)
+                            ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    if (file.toString().endsWith(".md") && !HiddenPaths.isHidden(file)) {
+                        var a = attrs.isSymbolicLink() ? Files.readAttributes(file, BasicFileAttributes.class) : attrs;
+                        files.put(file.toAbsolutePath().toString(), a.size() + " " + a.lastModifiedTime());
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        }
+        String all = String.join(" ", FORMAT, String.valueOf(locale), String.valueOf(defaultLocale),
+                String.valueOf(production), files.toString());
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(all.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The analyzer of every field, for writing the index of {@code locale} and for reading queries on it. */
+    static Analyzer analyzerFor(String locale) {
+        Analyzer base = locale == null || locale.equals("ja") ? new JapaneseAnalyzer() : new StandardAnalyzer();
+        return new PerFieldAnalyzerWrapper(base,
+                Map.of("doc_id_idx", underscoreAnalyzer(),
+                       "path_tokens", underscoreAnalyzer(),
+                       "date", underscoreAnalyzer(),
+                       // One term as it stands: split into words, a pattern would never match.
+                       EXACT_ID, new KeywordAnalyzer(),
+                       MENTIONED_IDS, new KeywordAnalyzer(),
+                       "path_idx", new KeywordAnalyzer(),
+                       "body_ng", shingleAnalyzer(base)));
     }
 
     /**
@@ -247,6 +305,12 @@ public class SearchIndexer {
                 Tokenizer tokenizer = new PatternTokenizer(Pattern.compile("_"), -1);
                 TokenStream filter = new LowerCaseFilter(tokenizer);
                 return new TokenStreamComponents(tokenizer, filter);
+            }
+
+            /** Parts "in a row" are parts of one name, not the end of one directory's name and the start of the next. */
+            @Override
+            public int getPositionIncrementGap(String fieldName) {
+                return 100;
             }
         };
     }
@@ -332,6 +396,16 @@ public class SearchIndexer {
             doc.add(new TextField("doc_id_idx", docId, Field.Store.NO));
         }
 
+        String fileName = SiteBuilder.stripExtension(mdFile.getFileName().toString());
+        addName(doc, docId);
+        addName(doc, fileName);
+        // The page of a directory is dir/dir.md or dir/index.md; any other file has only its own name.
+        if (fileName.equals("index")) addName(doc, mdFile.getParent().getFileName().toString());
+        // From the source: the plain text has lost its tables, and its underscores to emphasis.
+        for (String name : DocIdWords.in(description + "\n" + body)) {
+            doc.add(new StringField(MENTIONED_IDS, name, Field.Store.NO));
+        }
+
         // Index each path segment as a whole string (KeywordAnalyzer) for document ID search.
         // Segments like "020_DocumentationStandard_260401_oo01" are indexed both as-is and
         // with the numeric prefix stripped, so searching either form finds the document.
@@ -346,6 +420,10 @@ public class SearchIndexer {
         }
 
         writer.addDocument(doc);
+    }
+
+    private static void addName(Document doc, String name) {
+        if (!name.isBlank()) doc.add(new StringField(EXACT_ID, DocIdWords.normalize(name), Field.Store.NO));
     }
 
     /**
@@ -416,6 +494,8 @@ public class SearchIndexer {
         }
         doc.add(new TextField("path_tokens", "blog", Field.Store.NO));
         doc.add(new TextField("path_tokens", slug, Field.Store.NO));
+        addName(doc, slug);
+        for (String name : DocIdWords.in(body)) doc.add(new StringField(MENTIONED_IDS, name, Field.Store.NO));
         writer.addDocument(doc);
     }
 

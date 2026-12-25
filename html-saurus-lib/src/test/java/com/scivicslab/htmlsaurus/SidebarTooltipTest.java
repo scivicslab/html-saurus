@@ -56,7 +56,7 @@ class SidebarTooltipTest {
         BuildStages.build(docs, proj.resolve("static-html"), false);
 
         String page = Files.readString(proj.resolve("static-html/part/sec/chapter/long/index.html"));
-        String nav = sidebarOf(page);
+        String nav = sidebarOf(page) + SharedSidebar.of(proj.resolve("static-html"));
         String escapedLong = "A very long document title with &quot;quotes&quot;, &lt;angle brackets&gt; &amp; an ampersand that the sidebar cuts off";
         assertTrue(nav.contains("title=\"" + escapedLong + "\""), "the document link carries its full title, escaped: " + nav);
         String escapedCategory = "Category &quot;quoted&quot; with &lt;tags&gt; &amp; more words than fit";

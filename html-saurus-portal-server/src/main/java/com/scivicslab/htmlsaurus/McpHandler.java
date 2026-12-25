@@ -43,7 +43,8 @@ import java.util.stream.Stream;
  *   <li>{@code list-documents} — list all documents in the navigation tree</li>
  *   <li>{@code read-document} — read raw Markdown source of a document</li>
  *   <li>{@code edit-document} — write or update a Markdown document</li>
- *   <li>{@code build-html} — regenerate static HTML for one project</li>
+ *   <li>{@code build-html} — regenerate the pages of one project's changed documents</li>
+ *   <li>{@code build-html-full} — regenerate every page of one project</li>
  *   <li>{@code build-index} — regenerate the full-text index for one project</li>
  *   <li>{@code build-embedding} — regenerate embedding vectors for one project</li>
  *   <li>{@code build-all} — {@code build-html}, {@code build-index}, and {@code build-embedding}
@@ -303,7 +304,11 @@ class McpHandler {
                 """
                 {"type":"object","properties":{"path":{"type":"string","description":"Relative path to the .md file"},"content":{"type":"string","description":"The full Markdown content to write"}},"required":["path","content"]}"""),
             toolDef("build-html",
-                "Regenerate static HTML for one project from its current Markdown sources.",
+                "Regenerate static HTML for one project: the pages of the documents that changed, and the sidebar of all.",
+                """
+                {"type":"object","properties":{"project":{"type":"string","description":"Project name. Required in portal mode; ignored in single-project mode."}},"required":[]}"""),
+            toolDef("build-html-full",
+                "Regenerate static HTML for one project, every page of it.",
                 """
                 {"type":"object","properties":{"project":{"type":"string","description":"Project name. Required in portal mode; ignored in single-project mode."}},"required":[]}"""),
             toolDef("build-index",
@@ -361,6 +366,7 @@ class McpHandler {
             case "read-document"       -> toolReadDocument(args);
             case "edit-document"       -> toolEditDocument(args);
             case "build-html"          -> toolBuildStage(args, "html");
+            case "build-html-full"     -> toolBuildStage(args, "html-full");
             case "build-index"         -> toolBuildStage(args, "index");
             case "build-embedding"     -> toolBuildStage(args, "embedding");
             case "build-all"           -> toolBuildStage(args, "all");
@@ -400,14 +406,11 @@ class McpHandler {
         Number maxNum = McpJsonParser.getNumber(args, "max_results");
         int maxResults = maxNum != null ? maxNum.intValue() : 20;
 
-        String[] fields = LuceneQueryBuilder.fields();
-        Map<String, Float> boosts = LuceneQueryBuilder.BOOSTS;
-
         List<LuceneSearcher.Hit> hits;
         if (locale != null && !locale.isEmpty() && localeSearchers.containsKey(locale)) {
             // Locale explicitly specified: use that searcher only
             ActorRef<LuceneSearcher> locRef = localeSearchers.get(locale);
-            hits = locRef.ask(s -> { try { return s.search(query, maxResults, fields, boosts); } catch (Exception e) { throw new RuntimeException(e); } }).join();
+            hits = locRef.ask(s -> { try { return s.search(query, maxResults); } catch (Exception e) { throw new RuntimeException(e); } }).join();
         } else {
             // No locale: aggregate across default + all project searchers
             List<ActorRef<LuceneSearcher>> all = new java.util.ArrayList<>();
@@ -418,14 +421,13 @@ class McpHandler {
             var seen = new java.util.LinkedHashSet<String>();
             hits = new java.util.ArrayList<>();
             for (ActorRef<LuceneSearcher> sRef : all) {
-                for (LuceneSearcher.Hit h : sRef.ask(s -> { try { return s.search(query, maxResults, fields, boosts); } catch (Exception e) { throw new RuntimeException(e); } }).join()) {
-                    if (seen.add(h.path())) {
-                        hits.add(h);
-                        if (hits.size() >= maxResults) break;
-                    }
+                for (LuceneSearcher.Hit h : sRef.ask(s -> { try { return s.search(query, maxResults); } catch (Exception e) { throw new RuntimeException(e); } }).join()) {
+                    if (seen.add(h.path())) hits.add(h);
                 }
-                if (hits.size() >= maxResults) break;
             }
+            // A page that has the name asked for comes before one that mentions it, whichever project each is in.
+            hits.sort(java.util.Comparator.comparingInt((LuceneSearcher.Hit h) -> LuceneQueryBuilder.nameRank(h.score())).reversed());
+            if (hits.size() > maxResults) hits = hits.subList(0, maxResults);
         }
 
         var sb = new StringBuilder();

@@ -65,9 +65,10 @@ final class SemanticIndexer {
     static void ensureVectors(List<Path> projectDirs, EmbeddingClient embed) {
         for (Path projectDir : projectDirs) {
             try {
-                if (isStale(projectDir)) {
-                    buildProjectVectors(projectDir, embed);
-                }
+                BuildStages.inTurn("vectors", projectDir.resolve(EMBED_DIR), () -> {
+                    if (isStale(projectDir)) buildProjectVectors(projectDir, embed);
+                    return null;
+                });
             } catch (Exception e) {
                 logger.warning("SemanticIndexer: vector build failed for "
                         + projectDir.getFileName() + ": " + e.getMessage());
@@ -295,8 +296,10 @@ final class SemanticIndexer {
     static void writeVectors(Path file, List<DocVec> docs) throws IOException {
         Files.createDirectories(file.getParent());
         int dim = docs.isEmpty() ? 0 : docs.get(0).vec().length;
+        // Put in place whole: a portal may read the file at any moment, and a refresh may be ended at any moment.
+        Path whole = file.resolveSibling(file.getFileName() + ".tmp");
         try (DataOutputStream out = new DataOutputStream(
-                new BufferedOutputStream(Files.newOutputStream(file)))) {
+                new BufferedOutputStream(Files.newOutputStream(whole)))) {
             out.writeInt(MAGIC);
             out.writeInt(VERSION);
             out.writeInt(dim);
@@ -313,6 +316,7 @@ final class SemanticIndexer {
                 }
             }
         }
+        Files.move(whole, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
     }
 
     /**

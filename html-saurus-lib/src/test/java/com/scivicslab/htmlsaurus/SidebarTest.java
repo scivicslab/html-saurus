@@ -45,7 +45,7 @@ class SidebarTest {
     }
 
     private String readHtml(Path outDir, String relPath) throws IOException {
-        return Files.readString(outDir.resolve(relPath));
+        return SharedSidebar.pageWith(outDir, relPath);
     }
 
     // ---- index.html generation -------------------------------------------

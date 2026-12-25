@@ -244,9 +244,7 @@ public class SearchServer {
         }
         List<LuceneSearcher.Hit> hits;
         try {
-            hits = sRef.ask(s -> { try { return s.search(q, MAX_HITS,
-                LuceneQueryBuilder.fields(),
-                LuceneQueryBuilder.BOOSTS);
+            hits = sRef.ask(s -> { try { return s.search(q, MAX_HITS);
             } catch (Exception e) { throw new RuntimeException(e); } }).join();
         } catch (Exception e) {
             System.err.println("Search error: " + e.getMessage());
@@ -344,9 +342,7 @@ public class SearchServer {
      */
     private String search(String queryStr, ActorRef<LuceneSearcher> sRef) {
         try {
-            var hits = sRef.ask(s -> { try { return s.search(queryStr, 20,
-                LuceneQueryBuilder.fields(),
-                LuceneQueryBuilder.BOOSTS);
+            var hits = sRef.ask(s -> { try { return s.search(queryStr, 20);
             } catch (Exception e) { throw new RuntimeException(e); } }).join();
             var sb = new StringBuilder("[");
             boolean first = true;

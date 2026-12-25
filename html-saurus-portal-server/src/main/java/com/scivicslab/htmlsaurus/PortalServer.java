@@ -466,6 +466,20 @@ public class PortalServer implements PortalReads {
         return server;
     }
 
+    /**
+     * Refreshes the works directory in the background from now on ({@link RefreshSchedule}).
+     *
+     * @param interval  the time from the end of one refresh to the start of the next
+     * @param vectorsAt the time of day at which the embedding vectors are refreshed
+     */
+    void refreshPeriodically(java.time.Duration interval, java.time.LocalTime vectorsAt) throws IOException {
+        RefreshSchedule.start(searcherSystem, worksDir, interval, vectorsAt, kind -> {
+            // The full-text searchers see a new index by themselves.
+            if (kind == RefreshState.Kind.VECTORS) reloadSemanticIndex();
+            else invalidatePrerequisiteOfIndex();
+        });
+    }
+
     // ---- Routing ------------------------------------------------
 
     /**
@@ -524,12 +538,17 @@ public class PortalServer implements PortalReads {
         }
 
         // Per-stage build APIs (development mode only): each runs ONE stage for the named project.
-        //   POST /api/build-html/<project>      — static HTML only
+        //   POST /api/build-html/<project>      — static HTML only, of the documents that changed
+        //   POST /api/build-html-full/<project> — static HTML only, every page
         //   POST /api/build-index/<project>     — Lucene full-text index only
         //   POST /api/build-embedding/<project> — embedding (RAG) vectors only
         //   POST /api/build-all/<project>       — HTML, index, and embedding in sequence
         if (path.startsWith("/api/build-html/")) {
             handleBuildStage(ex, path.substring("/api/build-html/".length()), "html");
+            return;
+        }
+        if (path.startsWith("/api/build-html-full/")) {
+            handleBuildStage(ex, path.substring("/api/build-html-full/".length()), "html-full");
             return;
         }
         if (path.startsWith("/api/build-index/")) {
@@ -1711,8 +1730,8 @@ public class PortalServer implements PortalReads {
     }
 
     /**
-     * Runs one build stage ({@code html}, {@code index}, {@code embedding}, or {@code all}) for a
-     * project. Shared by {@link #handleBuildStage} (REST) and the MCP {@code build-*} tools.
+     * Runs one build stage for a project: {@code html} (the pages of changed documents), {@code html-full}
+     * (every page), {@code index}, {@code embedding}, or {@code all} (every page, index and embedding). Shared by {@link #handleBuildStage} (REST) and the MCP {@code build-*} tools.
      *
      * <p>A successful stage also marks the backward index stale. Editing a document's
      * {@code ## 参考文献} section and pressing Update or Rebuild is the ordinary way to publish that
@@ -1721,18 +1740,19 @@ public class PortalServer implements PortalReads {
      * from one end and not from the other. Every stage marks it, not only the ones that read the
      * sources, so that there is no stage a user has to remember is the exception.
      *
-     * @throws IllegalArgumentException if {@code stage} is none of the four known stages
+     * @throws IllegalArgumentException if {@code stage} is none of the known stages
      */
     private void runBuildStage(Project proj, String stage) throws Exception {
         switch (stage) {
-            case "html" -> buildHtmlOrThrow(proj);
+            case "html" -> buildHtmlOrThrow(proj, true);
+            case "html-full" -> buildHtmlOrThrow(proj, false);
             case "index" -> BuildStages.reindexAll(proj.projectDir(), false);
             case "embedding" -> {
                 BuildStages.ensureSemanticVectors(java.util.List.of(proj.projectDir()));
                 reloadSemanticIndex();
             }
             case "all" -> {
-                buildHtmlOrThrow(proj);
+                buildHtmlOrThrow(proj, false);
                 BuildStages.reindexAll(proj.projectDir(), false);
                 BuildStages.ensureSemanticVectors(java.util.List.of(proj.projectDir()));
                 reloadSemanticIndex();
@@ -1743,8 +1763,11 @@ public class PortalServer implements PortalReads {
     }
 
     /** Builds a project's HTML; a build that reports failure is an error to every caller, not a silent success. */
-    private void buildHtmlOrThrow(Project proj) throws IOException {
-        if (!BuildStages.build(proj.projectDir().resolve("docs"), proj.staticDir(), false, threads)) {
+    private void buildHtmlOrThrow(Project proj, boolean onlyChanged) throws IOException {
+        Path docs = proj.projectDir().resolve("docs");
+        boolean built = onlyChanged ? BuildStages.buildChanged(docs, proj.staticDir(), threads)
+                : BuildStages.build(docs, proj.staticDir(), false, threads);
+        if (!built) {
             throw new IOException("HTML build of " + proj.name() + " failed; the previous pages are still served");
         }
     }
@@ -1805,6 +1828,7 @@ public class PortalServer implements PortalReads {
             sb.append("        <select class=\"action-select\" id=\"action-").append(nm).append("\" title=\"Choose an action, then Run\">\n");
             sb.append("          <option value=\"all\">All</option>\n");
             sb.append("          <option value=\"html\">HTML</option>\n");
+            sb.append("          <option value=\"html-full\">HTML (full)</option>\n");
             sb.append("          <option value=\"index\">Index</option>\n");
             sb.append("          <option value=\"embedding\">Embedding</option>\n");
             sb.append("          <option value=\"update-list\">Project list</option>\n");
@@ -4020,10 +4044,8 @@ public class PortalServer implements PortalReads {
         try {
             var mr = new MultiReader(readers.toArray(new DirectoryReader[0]), false);
             var globalSearcher = new IndexSearcher(mr);
-            var analyzer = "en".equals(lang) ? new StandardAnalyzer() : new JapaneseAnalyzer();
-            var expr = LuceneQueryBuilder.build(LuceneQueryBuilder.fields(), LuceneQueryBuilder.BOOSTS, q);
-            var parser = new MultiFieldQueryParser(LuceneQueryBuilder.fields(), analyzer, LuceneQueryBuilder.BOOSTS);
-            org.apache.lucene.search.Query query = parser.parse(expr);
+            org.apache.lucene.search.Query query = LuceneQueryBuilder.build(q, SearchIndexer.analyzerFor(lang),
+                    org.apache.lucene.queryparser.classic.QueryParser.Operator.OR);
             if (scopeFilter != null) {
                 query = new org.apache.lucene.search.BooleanQuery.Builder()
                         .add(query, org.apache.lucene.search.BooleanClause.Occur.MUST)
@@ -4056,7 +4078,8 @@ public class PortalServer implements PortalReads {
                     // Served URL (project-prefixed), matching the HTML result href, so a fetch can read the page.
                     "path",     "/" + displayProject + pagePath,
                     "srcPath",  doc.get("src_path") != null ? doc.get("src_path") : "",
-                    "summary",  snippet
+                    "summary",  snippet,
+                    NAME_RANK,  String.valueOf(LuceneQueryBuilder.nameRank(sd.score))
                 ));
             }
             return results;
@@ -4090,8 +4113,14 @@ public class PortalServer implements PortalReads {
             List<Map<String, String>> r = globalSearch(q, loc, scopeFilter);
             if (!r.isEmpty()) { perLocale.add(r); max = Math.max(max, r.size()); }
         }
-        return interleaveDedup(perLocale, max);
+        List<Map<String, String>> merged = interleaveDedup(perLocale, max);
+        // The page that has the name asked for comes first, whatever its language. The sort keeps the rest in order.
+        merged.sort(java.util.Comparator.comparing((Map<String, String> m) -> m.get(NAME_RANK)).reversed());
+        return merged;
     }
+
+    /** The key of {@link LuceneQueryBuilder#nameRank} in a result of a search. */
+    private static final String NAME_RANK = "nameRank";
 
     /** Round-robin interleave of per-locale result lists, deduplicated by the served "path". */
     private List<Map<String, String>> interleaveDedup(List<List<Map<String, String>>> lists, int max) {
@@ -4131,7 +4160,7 @@ public class PortalServer implements PortalReads {
         ActorRef<LuceneSearcher> sRef = searchers.get(proj.name());
         if (sRef == null) return;
         try {
-            var hits = sRef.ask(s -> { try { return s.search(queryStr, 1000, LuceneQueryBuilder.fields(), LuceneQueryBuilder.BOOSTS); } catch (Exception e) { throw new RuntimeException(e); } }).join();
+            var hits = sRef.ask(s -> { try { return s.search(queryStr, 1000); } catch (Exception e) { throw new RuntimeException(e); } }).join();
             for (var hit : hits) {
                 out.add(Map.of(
                     "project",  proj.name(),
@@ -4170,7 +4199,7 @@ public class PortalServer implements PortalReads {
     private String searchWithSearcher(String queryStr, Project proj, ActorRef<LuceneSearcher> sRef) {
         if (sRef == null) return "[]";
         try {
-            var hits = sRef.ask(s -> { try { return s.search(queryStr, 20, LuceneQueryBuilder.fields(), LuceneQueryBuilder.BOOSTS); } catch (Exception e) { throw new RuntimeException(e); } }).join();
+            var hits = sRef.ask(s -> { try { return s.search(queryStr, 20); } catch (Exception e) { throw new RuntimeException(e); } }).join();
             var sb = new StringBuilder("[");
             boolean first = true;
             for (var hit : hits) {

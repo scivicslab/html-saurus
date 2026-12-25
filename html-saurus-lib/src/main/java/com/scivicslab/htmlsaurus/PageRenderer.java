@@ -236,7 +236,7 @@ class PageRenderer {
                 topSection.equals("/" + dirNameForSection(section));
             String href = section.href() != null ? prefix + section.href().replaceFirst("^/", "") : "#";
             sb.append("    <a href=\"").append(href).append("\"")
-              .append(active ? " class=\"active\"" : "").append(">")
+              .append(active ? " class=\"active\"" : "").append(sectionMark(section)).append(">")
               .append(escapeHtml(section.label())).append("</a>\n");
         }
         if (dirSections.size() > inlineCount) {
@@ -250,7 +250,7 @@ class PageRenderer {
                 if (active) moreActive = true;
                 String href = section.href() != null ? prefix + section.href().replaceFirst("^/", "") : "#";
                 menu.append("      <a href=\"").append(href).append("\" class=\"nav-more-item")
-                    .append(active ? " active" : "").append("\">")
+                    .append(active ? " active" : "").append("\"").append(sectionMark(section)).append(">")
                     .append(escapeHtml(section.label())).append("</a>\n");
             }
             sb.append("    <div class=\"nav-more-dropdown\">\n");
@@ -331,6 +331,7 @@ class PageRenderer {
             sb.append("  <div class=\"side-tools\">\n");
             sb.append("    <select id=\"rebuild-stage\" title=\"What to rebuild\">\n");
             sb.append("      <option value=\"html\">HTML</option>\n");
+            sb.append("      <option value=\"html-full\">HTML (full)</option>\n");
             sb.append("      <option value=\"all\">All</option>\n");
             sb.append("    </select>\n");
             sb.append("    <button id=\"rebuild-btn\" title=\"Rebuild this project\">&#x21BB; Rebuild</button>\n");
@@ -345,6 +346,7 @@ class PageRenderer {
             String href = section.href() != null ? prefix + section.href().replaceFirst("^/", "") : "#";
             sb.append("    <a href=\"").append(href).append("\"")
               .append(active ? " class=\"mob-active\"" : "")
+              .append(sectionMark(section))
               .append(" title=\"").append(escapeHtml(section.label())).append("\">")
               .append(escapeHtml(section.label())).append("</a>\n");
         }
@@ -369,7 +371,7 @@ class PageRenderer {
         }
         sb.append("  </div>\n");
         List<SiteNode> sidebarNodes = root.children();
-        if (topSection != null) {
+        if (production && topSection != null) {
             for (SiteNode section : root.children()) {
                 if (section.isDir() && topSection.equals("/" + dirNameForSection(section))) {
                     sidebarNodes = section.children();
@@ -379,6 +381,14 @@ class PageRenderer {
         }
         if (sidebarOverride != null) {
             sb.append(sidebarOverride);
+        } else if (!production) {
+            // The list is the same on every page and is most of a page's size, so the pages share one
+            // file of it, and a document added to it needs none of them written again.
+            sb.append("<script src=\"").append(prefix).append(SIDEBAR_FILE)
+              .append("\" data-prefix=\"").append(prefix)
+              .append("\" data-path=\"").append(escapeHtml(currentPath.replaceFirst("^/", "")))
+              .append("\" data-section=\"").append(escapeHtml(topSection == null ? "" : topSection.substring(1)))
+              .append("\"></script>\n");
         } else {
             renderSidebar(sb, sidebarNodes, prefix, currentPath);
         }
@@ -490,6 +500,7 @@ class PageRenderer {
             <p>語を空白で区切ると、その全てを含むページだけが出ます。</p>
             <ul>
               <li><code>slurm gcc</code><span>両方を含むページ</span></li>
+              <li><code>Slurm_260401_oo01</code><span>_ でつないだ文書idは切り分けずに探す。その文書、idの一部が一致する文書、そのidを引用している文書の順に出る</span></li>
               <li><code>slurm OR gcc</code><span>どちらかを含むページ</span></li>
               <li><code>slurm NOT queue</code><span>slurm を含み queue を含まないページ</span></li>
               <li><code>(slurm OR gcc) AND module</code><span>括弧でまとめる</span></li>
@@ -524,6 +535,7 @@ class PageRenderer {
             <p>Words separated by spaces all have to appear on a page for it to be listed.</p>
             <ul>
               <li><code>slurm gcc</code><span>pages holding both</span></li>
+              <li><code>Slurm_260401_oo01</code><span>a document id, joined by _, is looked up whole: first that document, then those whose id has it as a part, then those that cite it</span></li>
               <li><code>slurm OR gcc</code><span>pages holding either</span></li>
               <li><code>slurm NOT queue</code><span>pages holding slurm but not queue</span></li>
               <li><code>(slurm OR gcc) AND module</code><span>parentheses group</span></li>
@@ -551,6 +563,66 @@ class PageRenderer {
             </ul>
           </div>
         """;
+
+    /** The file in the site's directory that holds the sidebar of every page of a development build. */
+    static final String SIDEBAR_FILE = "sidebar.js";
+
+    /** Stands in {@link #SIDEBAR_FILE} for the page's way to the site's root, which each page has its own of. */
+    private static final String ANY_PREFIX = "@/";
+
+    /** In a development build, names the section a navbar link leads to, so that the shared file can correct the link. */
+    private String sectionMark(SiteNode section) {
+        return production ? "" : " data-section=\"" + escapeHtml(dirNameForSection(section)) + "\"";
+    }
+
+    /**
+     * The content of {@link #SIDEBAR_FILE}: the entries under the navbar's sections, and the script that
+     * puts them where the page asked for them. A page of a section shows that section's entries, and any
+     * other page shows every entry, as {@link #renderPage} does in a production build.
+     */
+    String renderSidebarFile(SiteNode root) {
+        StringBuilder js = new StringBuilder("(function() {\n  // [section, address, label, before its entries, its entries, after them]\n  var nodes = [\n");
+        for (SiteNode node : root.children()) {
+            StringBuilder whole = new StringBuilder();
+            renderSidebar(whole, List.of(node), ANY_PREFIX, "");
+            String item = whole.substring("<ul>\n".length(), whole.length() - "</ul>\n".length());
+            StringBuilder entries = new StringBuilder();
+            if (node.isDir()) renderSidebar(entries, node.children(), ANY_PREFIX, "");
+            int at = entries.isEmpty() ? item.length() : item.indexOf(entries.toString());
+            js.append("    [").append(node.isDir() ? FeedGenerator.jsonString(dirNameForSection(node)) : "null")
+              .append(", ").append(FeedGenerator.jsonString(node.href() == null ? null : node.href().replaceFirst("^/", "")))
+              .append(", ").append(FeedGenerator.jsonString(node.label()))
+              .append(", ").append(FeedGenerator.jsonString(item.substring(0, at)))
+              .append(", ").append(FeedGenerator.jsonString(entries.toString()))
+              .append(", ").append(FeedGenerator.jsonString(item.substring(at + entries.length()))).append("],\n");
+        }
+        return js.append(SIDEBAR_SCRIPT).toString();
+    }
+
+    private static final String SIDEBAR_SCRIPT = """
+              ];
+              var here = document.currentScript, page = here.dataset;
+              var own = nodes.filter(function(n) { return page.section && n[0] === page.section; })[0];
+              var html = own ? own[4] : '<ul>' + nodes.map(function(n) { return n[3] + n[4] + n[5]; }).join('') + '</ul>';
+              // A quote inside a title is written &quot;, so this text is only ever the start of an address.
+              here.insertAdjacentHTML('beforebegin', html.split('href="@/').join('href="' + page.prefix));
+              if (page.path) {
+                document.querySelectorAll('nav.side li > a').forEach(function(a) {
+                  if (a.getAttribute('href') === page.prefix + page.path) a.classList.add('active');
+                });
+              }
+              // The page may be older than this file: a section's first page or its title may have changed since.
+              nodes.forEach(function(n) {
+                if (n[0] === null) return;
+                document.querySelectorAll('a[data-section]').forEach(function(a) {
+                  if (a.dataset.section !== n[0]) return;
+                  a.setAttribute('href', n[1] === null ? '#' : page.prefix + n[1]);
+                  a.textContent = n[2];
+                  if (a.title) a.title = n[2];
+                });
+              });
+            })();
+            """;
 
     /** Recursively renders the left navigation sidebar as nested HTML lists with collapsible categories. */
     private void renderSidebar(StringBuilder sb, List<SiteNode> nodes, String prefix, String currentPath) {

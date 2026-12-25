@@ -197,13 +197,15 @@ class BuildSwapTest {
 
     /** The feeds carry the instant they were written; that is the one thing two builds of one source do not share. */
     private static String withoutClock(String text) {
-        return text.replaceAll("\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z", "<instant>");
+        return text.replaceAll("\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z", "<instant>")
+                .replaceAll("<(lastBuildDate|pubDate)>[^<]*", "<$1>");
     }
 
     private static List<String> relativeFiles(Path root) throws IOException {
         try (Stream<Path> s = Files.walk(root)) {
             List<String> out = new ArrayList<>();
-            s.filter(Files::isRegularFile).forEach(p -> out.add(root.relativize(p).toString()));
+            // The record of the build is not part of the site, and states where it was built.
+            s.filter(p -> Files.isRegularFile(p) && !p.endsWith(BuildRecord.FILE)).forEach(p -> out.add(root.relativize(p).toString()));
             out.sort(null);
             return out;
         }

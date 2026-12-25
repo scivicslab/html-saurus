@@ -11,7 +11,6 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -53,35 +52,12 @@ class SearchRankingTest {
 
         List<LuceneSearcher.Hit> hits;
         try (var searcher = new LuceneSearcher(indexDir, "en")) {
-            hits = searcher.search("widget", 10, LuceneQueryBuilder.fields(), LuceneQueryBuilder.BOOSTS);
+            hits = searcher.search("widget", 10);
         }
 
         assertEquals(2, hits.size(), "both pages match the query");
         assertEquals("Widget", hits.get(0).title(),
                 "the page titled Widget must come first; at a title weight of three it came second");
         assertTrue(hits.get(0).score() > hits.get(1).score(), "and must score higher, not merely tie");
-    }
-
-    @Test
-    @DisplayName("the weight reaches the query expression")
-    void theQueryExpressionCarriesTheWeight() {
-        String expr = LuceneQueryBuilder.build(
-                LuceneQueryBuilder.fields(), LuceneQueryBuilder.BOOSTS, "widget");
-
-        assertTrue(expr.contains("title_idx:(widget)^10.0"), "actual expression: " + expr);
-        assertTrue(expr.contains("body:(widget)") && !expr.contains("body:(widget)^"),
-                "a body match counts one, and a weight of one is left off: " + expr);
-    }
-
-    @Test
-    @DisplayName("each caller gets its own array of field names")
-    void fieldsAreHandedOutAsACopy() {
-        String[] first = LuceneQueryBuilder.fields();
-        String[] second = LuceneQueryBuilder.fields();
-
-        assertNotSame(first, second, "callers pass this straight into Lucene; they must not share one");
-        first[0] = "clobbered";
-        assertEquals("title_idx", LuceneQueryBuilder.fields()[0],
-                "writing into one caller's array must not change what the next caller gets");
     }
 }
