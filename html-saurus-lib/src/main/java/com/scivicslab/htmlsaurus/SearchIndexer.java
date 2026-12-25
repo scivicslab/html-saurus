@@ -5,10 +5,10 @@ import org.apache.lucene.analysis.AnalyzerWrapper;
 import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.Tokenizer;
 import org.apache.lucene.analysis.core.KeywordAnalyzer;
+import org.apache.lucene.analysis.core.KeywordTokenizer;
 import org.apache.lucene.analysis.core.LowerCaseFilter;
 import org.apache.lucene.analysis.ja.JapaneseAnalyzer;
 import org.apache.lucene.analysis.miscellaneous.PerFieldAnalyzerWrapper;
-import org.apache.lucene.analysis.pattern.PatternTokenizer;
 import org.apache.lucene.analysis.shingle.ShingleFilter;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.document.*;
@@ -21,7 +21,6 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 /**
  * Builds a Lucene full-text search index from Markdown files in a Docusaurus {@code docs/} directory.
@@ -41,7 +40,7 @@ public class SearchIndexer {
     static final String MENTIONED_IDS = "id_refs";
 
     /** Raised when the fields change; an index of another version is rebuilt by the next refresh, and serves until then. */
-    private static final String FORMAT = "2";
+    private static final String FORMAT = "3";
     /** The key under which an index states what it was made from; see {@link #sourceState}. */
     private static final String SOURCE_STATE = "source-state";
 
@@ -263,13 +262,17 @@ public class SearchIndexer {
         }
     }
 
-    /** The analyzer of every field, for writing the index of {@code locale} and for reading queries on it. */
+    /**
+     * The analyzer of every field, for writing the index of {@code locale} and for reading queries on it.
+     * None of them takes a document id apart.
+     */
     static Analyzer analyzerFor(String locale) {
-        Analyzer base = locale == null || locale.equals("ja") ? new JapaneseAnalyzer() : new StandardAnalyzer();
+        Analyzer base = new WholeIdAnalyzer(
+                locale == null || locale.equals("ja") ? new JapaneseAnalyzer() : new StandardAnalyzer());
         return new PerFieldAnalyzerWrapper(base,
-                Map.of("doc_id_idx", underscoreAnalyzer(),
-                       "path_tokens", underscoreAnalyzer(),
-                       "date", underscoreAnalyzer(),
+                Map.of("doc_id_idx", wholeNameAnalyzer(),
+                       "path_tokens", wholeNameAnalyzer(),
+                       "date", wholeNameAnalyzer(),
                        // One term as it stands: split into words, a pattern would never match.
                        EXACT_ID, new KeywordAnalyzer(),
                        MENTIONED_IDS, new KeywordAnalyzer(),
@@ -297,20 +300,18 @@ public class SearchIndexer {
         };
     }
 
-    /** Splits on underscores and lowercases each token for case-insensitive segment search. */
-    static Analyzer underscoreAnalyzer() {
+    /** The whole value as one term, in lower case. */
+    static Analyzer wholeNameAnalyzer() {
         return new Analyzer() {
             @Override
             protected TokenStreamComponents createComponents(String fieldName) {
-                Tokenizer tokenizer = new PatternTokenizer(Pattern.compile("_"), -1);
-                TokenStream filter = new LowerCaseFilter(tokenizer);
-                return new TokenStreamComponents(tokenizer, filter);
+                Tokenizer whole = new KeywordTokenizer();
+                return new TokenStreamComponents(whole, new LowerCaseFilter(whole));
             }
 
-            /** Parts "in a row" are parts of one name, not the end of one directory's name and the start of the next. */
             @Override
-            public int getPositionIncrementGap(String fieldName) {
-                return 100;
+            protected TokenStream normalize(String fieldName, TokenStream in) {
+                return new LowerCaseFilter(in);
             }
         };
     }
@@ -401,19 +402,19 @@ public class SearchIndexer {
         addName(doc, fileName);
         // The page of a directory is dir/dir.md or dir/index.md; any other file has only its own name.
         if (fileName.equals("index")) addName(doc, mdFile.getParent().getFileName().toString());
-        // From the source: the plain text has lost its tables, and its underscores to emphasis.
+        // From the source: the plain text has lost its tables.
         for (String name : DocIdWords.in(description + "\n" + body)) {
             doc.add(new StringField(MENTIONED_IDS, name, Field.Store.NO));
         }
 
-        // Index each path segment as a whole string (KeywordAnalyzer) for document ID search.
+        // Each directory's name and the file's, whole.
         // Segments like "020_DocumentationStandard_260401_oo01" are indexed both as-is and
         // with the numeric prefix stripped, so searching either form finds the document.
         for (String seg : relStr.split("/")) {
             String s = seg.endsWith(".md") ? seg.substring(0, seg.length() - 3) : seg;
             if (s.isBlank()) continue;
             doc.add(new TextField("path_tokens", s, Field.Store.NO));
-            String stripped = SiteBuilder.stripNumericPrefix(s);
+            String stripped = DocIdWords.withoutOrder(s);
             if (!stripped.equals(s)) {
                 doc.add(new TextField("path_tokens", stripped, Field.Store.NO));
             }
@@ -519,7 +520,9 @@ public class SearchIndexer {
         s = s.replaceAll("(?s)<!--.*?-->", " ");                   // HTML comments
         s = s.replaceAll("</?[A-Za-z][^<>]*>", " ");               // HTML tags (text kept)
         s = s.replaceAll("!?\\[([^\\]]*)\\]\\([^)]*\\)", "$1");   // links / images
-        s = s.replaceAll("[*_]{1,3}([^*_\n]+)[*_]{1,3}", "$1");   // bold / italic
+        s = s.replaceAll("\\*{1,3}([^*\n]+)\\*{1,3}", "$1");       // bold / italic
+        // The same with underscores, which mark nothing inside a word: Foo_261225_oo01 keeps its own.
+        s = s.replaceAll("(?<![\\p{L}\\p{N}_])_{1,3}(?=[^\\s_])([^\n]*?[^\\s_])_{1,3}(?![\\p{L}\\p{N}_])", "$1");
         s = s.replaceAll("(?m)^#{1,6}\\s+", "");                  // headings
         s = s.replaceAll("(?m)^>+\\s*", "");                       // blockquotes
         s = s.replaceAll("(?m)^[|].*[|]\\s*$", " ");              // table rows
