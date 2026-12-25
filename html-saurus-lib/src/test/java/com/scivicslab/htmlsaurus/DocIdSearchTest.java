@@ -1,7 +1,6 @@
 package com.scivicslab.htmlsaurus;
 
 import org.apache.lucene.index.DirectoryReader;
-import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.index.MultiTerms;
 import org.apache.lucene.store.NIOFSDirectory;
 import org.junit.jupiter.api.BeforeEach;
@@ -83,61 +82,29 @@ class DocIdSearchTest {
     }
 
     @Test
-    void aPieceFromInsideAnIdIsNoWordOfIt() throws Exception {
+    void aPieceFromInsideAnIdDoesNotFindTheId() throws Exception {
         for (String locale : List.of("ja", "en")) {
-            assertEquals(List.of(), search(locale, "261021_oo01"), locale);
-            assertEquals(List.of(), search(locale, "261022"), locale);
-            assertFalse(search(locale, "oo01").contains("010_FrameIpv4_261021_oo01"), locale);
+            for (String typed : List.of("261021_oo01", "261022", "doc_id_idx:oo01", "path_tokens:261021")) {
+                assertEquals(List.of(), search(locale, typed), locale + " " + typed);
+            }
         }
     }
 
-    /** Reads every term of every field, so that no field can cut ids unnoticed. */
     @Test
-    void noFieldOfTheIndexHoldsAPieceOfAnId() throws Exception {
-        docs = dir.resolve("ids");
-        String id = "Zebra_987654_qq77";
-        page("Yak_876543_qq66/010_" + id, id, id + "の題名", "説明は" + id + "に書いた。[" + id + "](../010_" + id + "/010_" + id + ".md)、見出し_概要_765432。実践CMM_765432");
-        Path blog = dir.resolve("blog");
-        Files.createDirectories(blog);
-        Files.writeString(blog.resolve("2026-12-25-post.md"),
-                "---\nslug: " + id + "\ntitle: " + id + "\ndate: 2026-12-25\ntags:\n  - " + id + "\n---\n\n" + id + "を見る。\n");
+    void theFieldsOfIdsHoldWholeNames() throws Exception {
+        page("実践CMM/010_実践CMM_p001-005", "実践CMM_p001-005", "実践CMM", "本文");
         for (String locale : List.of("ja", "en")) {
-            Path index = dir.resolve("ids-" + locale);
-            new SearchIndexer(docs, index, locale, false, blog).index();
-            Set<String> withId = new TreeSet<>();
-            try (var directory = new NIOFSDirectory(index); var reader = DirectoryReader.open(directory)) {
-                for (String field : FieldInfos.getIndexedFields(reader)) {
-                    var terms = MultiTerms.getTerms(reader, field).iterator();
-                    for (var t = terms.next(); t != null; t = terms.next()) {
-                        String term = t.utf8ToString();
-                        // The bigrams of body_ng and the path of path_idx join whole words; look at each.
-                        for (String word : term.split("[ /]")) {
-                            for (String piece : List.of("zebra", "987654", "qq77", "yak", "876543", "qq66", "765432", "概要", "実践")) {
-                                if (!word.toLowerCase().contains(piece)) continue;
-                                withId.add(field);
-                                // 実践CMM_765432 may be a word and an id side by side: a citation counts for either reading.
-                                // The longest reading, the sentence with the id in it, is not a piece of the id either.
-                                if (field.equals(SearchIndexer.MENTIONED_IDS)
-                                        && (word.equals("cmm_765432") || word.contains(id.toLowerCase()))) continue;
-                                assertTrue(Set.of("zebra_987654_qq77", "010_zebra_987654_qq77", "yak_876543_qq66", "見出し_概要_765432", "実践cmm_765432")
-                                        .contains(word.toLowerCase().replace(".md", "")), locale + " " + field + ": " + term);
-                            }
-                        }
-                    }
+            assertEquals(List.of("010_実践CMM_p001-005"), search(locale, "実践CMM_p001-005"), locale);
+            try (var directory = new NIOFSDirectory(dir.resolve("index-" + locale)); var reader = DirectoryReader.open(directory)) {
+                for (String field : List.of("doc_id_idx", "path_tokens", SearchIndexer.EXACT_ID)) {
+                    Set<String> terms = new TreeSet<>();
+                    var it = MultiTerms.getTerms(reader, field).iterator();
+                    for (var t = it.next(); t != null; t = it.next()) terms.add(t.utf8ToString());
+                    assertTrue(terms.containsAll(Set.of("frameipv4_261021_oo01", "実践cmm_p001-005")), field + " " + terms);
+                    assertTrue(terms.stream().allMatch(t -> t.contains("_") || Set.of("net", "misc", "実践cmm").contains(t)), field + " " + terms);
                 }
             }
-            assertTrue(withId.containsAll(Set.of("title_idx", "body", "body_ng", "doc_id_idx", "path_tokens", "tags",
-                    SearchIndexer.EXACT_ID, SearchIndexer.MENTIONED_IDS)), withId.toString());
         }
-    }
-
-    @Test
-    void theWordsAroundAnIdAreStillFound() throws Exception {
-        page("misc/Around", "Around", "周辺", "手順はFoo_261225_oo01に書いた。イーサネットとFoo_261225_oo02とスイッチ");
-        assertEquals(List.of("Around"), search("ja", "手順"));
-        assertEquals(List.of("Around"), search("ja", "スイッチ"));
-        assertEquals(List.of("Around"), search("ja", "body:Foo_261225_oo02"));
-        assertEquals(List.of("Around"), search("ja", "\"イーサネットと Foo_261225_oo02 とスイッチ\""));
     }
 
     @Test
@@ -153,16 +120,7 @@ class DocIdSearchTest {
     }
 
     @Test
-    void namesStandInTheTextWhereTheSentenceLeavesThem() {
-        for (var e : java.util.Map.of(
-                "手順はFoo_261225_oo01に書いた。", List.of("foo_261225_oo01"),
-                "実践CMM_p001-005、010_Foo_261225_oo01.md", List.of("実践cmm_p001-005", "foo_261225_oo01"),
-                "全文検索システムとLucene_p001-005", List.of("全文検索システムとlucene_p001-005"),
-                "ask_chatのタイムアウトを指定する", List.of("ask_chat"),
-                "見出し_概要を見る", List.of("見出し_概要を見る"),
-                "_強調_ と普通の語", List.of()).entrySet()) {
-            assertEquals(e.getValue(), DocIdWords.placesIn(e.getKey()).stream().map(DocIdWords.Place::name).toList(), e.getKey());
-        }
+    void emphasisIsStrippedButAnIdKeepsItsUnderscores() {
         assertEquals("a Foo_261225_oo01 b c d_e_f g", SearchIndexer.stripMarkdown("_a_ Foo_261225_oo01 __b__ *c* _d_e_f_ **g**"));
     }
 

@@ -1,8 +1,6 @@
 package com.scivicslab.htmlsaurus;
 
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -24,11 +22,6 @@ final class DocIdWords {
         // Japanese is written without spaces, so a name in a sentence ends where the letters change.
         Pattern.compile("[A-Za-z0-9_-]+"),
     };
-
-    /** An underscore next to a Japanese letter: the letter belongs to the name. */
-    private static final Pattern JOINED_TO_JAPANESE = Pattern.compile("[^\\x00-\\x7F]_|_[^\\x00-\\x7F]");
-    /** Particles and endings: the sentence around a name. */
-    private static final Pattern HIRAGANA = Pattern.compile("\\p{InHiragana}");
 
     /** What a typed word may consist of to be a name: file names also have these marks ({@code 世界史概観（下）_p061-070}). */
     private static final Pattern TYPED = Pattern.compile("[\\p{L}\\p{M}\\p{N}_.！？（）・-]+");
@@ -72,42 +65,6 @@ final class DocIdWords {
             }
         }
         return names;
-    }
-
-    /** A name, normalized, and where it stands in a text. */
-    record Place(int start, int end, String name) {
-    }
-
-    /**
-     * The names in {@code text} in order, none overlapping another. Letters without a space between them
-     * are one name ({@code 実践CMM_p001-005}); only where hiragana ties a Latin name to a sentence
-     * ({@code 手順はFoo_261225_oo01に書いた}) is the name the Latin part alone. A text that is nothing but
-     * a name, as a title can be, is that name ({@code 全文検索システムとLucene_p001-005}).
-     */
-    static List<Place> placesIn(String text) {
-        List<Place> places = new ArrayList<>();
-        String all = text.strip();
-        if (RUNS[1].matcher(all).matches() && !HIRAGANA.matcher(all.substring(all.lastIndexOf('_') + 1)).find()) {
-            addPlace(places, text.indexOf(all), all);
-            return places;
-        }
-        for (Matcher m = RUNS[1].matcher(text); m.find(); ) {
-            String run = m.group();
-            if (HIRAGANA.matcher(run).find() && !JOINED_TO_JAPANESE.matcher(trim(run)).find()) {
-                for (Matcher latin = RUNS[2].matcher(run); latin.find(); ) addPlace(places, m.start() + latin.start(), latin.group());
-            } else {
-                addPlace(places, m.start(), run);
-            }
-        }
-        return places;
-    }
-
-    private static void addPlace(List<Place> places, int at, String run) {
-        String name = of(run);
-        if (name == null) return;
-        String word = trim(run);
-        int start = at + run.indexOf(word);
-        places.add(new Place(start, start + word.length(), name));
     }
 
     /** Without the marks at either end that emphasise a word or end a sentence. */
